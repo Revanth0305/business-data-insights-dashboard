@@ -1,0 +1,126 @@
+export type SourceType = "csv" | "excel" | "json" | "postgres";
+export type SourceStatus = "pending" | "processing" | "ready" | "failed";
+
+export interface ColumnInfo {
+  name: string;
+  inferred_type: string;
+  nullable: boolean;
+  missing_count: number;
+  missing_pct: number;
+  distinct_count: number;
+  sample_values: unknown[];
+  warnings: string[];
+}
+
+export interface AvailableTableInfo {
+  schema_name: string;
+  table_name: string;
+  full_name: string;
+  table_type: string;
+}
+
+export interface DataSource {
+  id: string;
+  name: string;
+  source_type: SourceType;
+  status: SourceStatus;
+  error_message: string | null;
+  original_filename: string | null;
+  file_size_bytes: number | null;
+  pg_host: string | null;
+  pg_port: number | null;
+  pg_database: string | null;
+  pg_username: string | null;
+  pg_sslmode: string | null;
+  pg_allowed_schemas: string[];
+  pg_allowed_tables: string[];
+  pg_available_tables: AvailableTableInfo[];
+  selected_table: string | null;
+  row_count: number | null;
+  column_count: number | null;
+  columns_metadata: ColumnInfo[];
+  preview_rows: Record<string, unknown>[];
+  preparation_notes: string[];
+  created_at: string;
+  updated_at: string;
+  expires_at: string | null;
+}
+
+export interface ChartSeries {
+  data_key: string;
+  label: string;
+}
+
+export interface ChartConfig {
+  chart_type: "bar" | "line" | "area" | "pie";
+  title: string;
+  x_key: string;
+  x_label: string;
+  y_label: string;
+  series: ChartSeries[];
+}
+
+export interface QuestionRecord {
+  id: string;
+  source_id: string;
+  target_table: string | null;
+  question: string;
+  status: "answered" | "clarification_needed" | "insufficient_data" | "error";
+  clarification_prompt: string | null;
+  summary: string | null;
+  generated_sql: string | null;
+  query_explanation: string | null;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  chart_config: ChartConfig | null;
+  ai_assisted: boolean;
+  ai_summary: string | null;
+  execution_ms: number | null;
+  error_message: string | null;
+  created_at: string;
+}
+
+export interface SavedReport {
+  id: string;
+  title: string;
+  description: string | null;
+  source_id: string | null;
+  source_name: string;
+  target_table: string | null;
+  question_id: string | null;
+  question_text: string;
+  summary: string;
+  generated_sql: string | null;
+  query_explanation: string | null;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  chart_config: ChartConfig | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackgroundJob {
+  id: string;
+  job_type: string;
+  source_id: string | null;
+  status: "queued" | "running" | "succeeded" | "failed";
+  celery_task_id: string | null;
+  attempt_count: number;
+  max_attempts: number;
+  progress_pct: number;
+  status_message: string | null;
+  result_payload: Record<string, unknown> | null;
+  error_message: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface AssistantSuggestionResponse {
+  available: boolean;
+  provider: string;
+  suggested_questions: string[];
+  explanation: string;
+}

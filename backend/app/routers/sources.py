@@ -1,0 +1,314 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.database import get_db
+from app.models import BackgroundJob, DataSource
+from app.schemas import (
+    BackgroundJobOut,
+    DataSourceOut,
+    PostgresAccessUpdateRequest,
+    PostgresConnectRequest,
+    UploadResponse,
+)
+from app.security import (
+    decrypt_secret,
+    encrypt_secret,
+    resolve_safe_upload_path,
+    sanitize_filename,
+)
+from app.services.file_ingestion import FileValidationError, detect_source_type
+from app.services.postgres_connector import (
+    PostgresConnectionError,
+    inspect_postgres_table,
+    validate_and_discover_tables,
+)
+from app.workers.tasks import dispatch_job
+
+router = APIRouter(prefix="/api/sources", tags=["Data Sources"])
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@router.get("", response_model=list[DataSourceOut])
+def list_sources(db: Session = Depends(get_db)):
+    return db.query(DataSource).order_by(DataSource.created_at.desc()).all()
+
+
+@router.get("/{source_id}", response_model=DataSourceOut)
+def get_source(source_id: str, db: Session = Depends(get_db)):
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    return source
+
+
+@router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
+async def upload_file_source(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    name: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    raw_filename = file.filename or "upload"
+
+    try:
+        source_type = detect_source_type(raw_filename)
+    except FileValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    safe_name = sanitize_filename(raw_filename)
+    target_path = resolve_safe_upload_path(settings.storage_path, safe_name)
+
+    total_bytes = 0
+    max_bytes = settings.max_upload_bytes
+    try:
+        with target_path.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    out.close()
+                    target_path.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds maximum allowed size of {settings.max_upload_size_mb} MB.",
+                    )
+                out.write(chunk)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        target_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Failed to store uploaded file: {exc}") from exc
+
+    if total_bytes == 0:
+        target_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
+
+    display_name = (name or "").strip() or Path(raw_filename).stem or safe_name
+    expires_at = _utcnow() + timedelta(days=settings.file_retention_days)
+
+    source = DataSource(
+        name=display_name[:200],
+        source_type=source_type,
+        status="pending",
+        original_filename=safe_name,
+        file_path=str(target_path),
+        file_size_bytes=total_bytes,
+        expires_at=expires_at,
+    )
+    db.add(source)
+    db.flush()
+
+    job = BackgroundJob(
+        job_type="ingest_file",
+        source_id=source.id,
+        status="queued",
+        max_attempts=3,
+        progress_pct=0,
+        status_message="Queued for file validation and profiling.",
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(source)
+    db.refresh(job)
+
+    dispatch_job(job, db, background_tasks=background_tasks)
+    db.refresh(source)
+    db.refresh(job)
+    return UploadResponse(source=source, job=job)
+
+
+@router.post("/postgres", response_model=DataSourceOut, status_code=status.HTTP_201_CREATED)
+def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depends(get_db)):
+    settings = get_settings()
+    try:
+        available_tables = validate_and_discover_tables(
+            host=payload.host,
+            port=payload.port,
+            database=payload.database,
+            username=payload.username,
+            password=payload.password,
+            sslmode=payload.sslmode,
+            allowed_schemas=payload.allowed_schemas,
+        )
+    except PostgresConnectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    available_names = {t["full_name"] for t in available_tables}
+    if payload.allowed_tables:
+        allowed_tables = [t for t in payload.allowed_tables if t in available_names]
+    else:
+        allowed_tables = [t["full_name"] for t in available_tables[:50]]
+
+    selected_table = allowed_tables[0] if allowed_tables else None
+    inspection = {
+        "row_count": None,
+        "column_count": None,
+        "columns_metadata": [],
+        "preview_rows": [],
+        "preparation_notes": [
+            "Connected in read-only transaction mode.",
+            "Select an allowed table to inspect columns and preview rows." if not selected_table else "",
+        ],
+    }
+
+    if selected_table:
+        try:
+            inspection = inspect_postgres_table(
+                host=payload.host,
+                port=payload.port,
+                database=payload.database,
+                username=payload.username,
+                password=payload.password,
+                sslmode=payload.sslmode,
+                full_table_name=selected_table,
+                preview_limit=settings.preview_row_limit,
+                query_timeout_ms=settings.query_timeout_ms,
+            )
+        except PostgresConnectionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    source = DataSource(
+        name=payload.name.strip(),
+        source_type="postgres",
+        status="ready",
+        pg_host=payload.host,
+        pg_port=payload.port,
+        pg_database=payload.database,
+        pg_username=payload.username,
+        pg_password_encrypted=encrypt_secret(payload.password, settings.app_secret_key),
+        pg_sslmode=payload.sslmode,
+        pg_allowed_schemas=payload.allowed_schemas,
+        pg_allowed_tables=allowed_tables,
+        pg_available_tables=available_tables,
+        selected_table=selected_table,
+        row_count=inspection["row_count"],
+        column_count=inspection["column_count"],
+        columns_metadata=inspection["columns_metadata"],
+        preview_rows=inspection["preview_rows"],
+        preparation_notes=[n for n in inspection["preparation_notes"] if n],
+    )
+    db.add(source)
+    db.commit()
+    db.refresh(source)
+    return source
+
+
+@router.patch("/{source_id}/postgres-access", response_model=DataSourceOut)
+def update_postgres_access(
+    source_id: str,
+    payload: PostgresAccessUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    source = db.get(DataSource, source_id)
+    if not source or source.source_type != "postgres":
+        raise HTTPException(status_code=404, detail="PostgreSQL data source not found.")
+
+    password = decrypt_secret(source.pg_password_encrypted or "", settings.app_secret_key)
+    try:
+        available_tables = validate_and_discover_tables(
+            host=source.pg_host or "",
+            port=source.pg_port or 5432,
+            database=source.pg_database or "",
+            username=source.pg_username or "",
+            password=password,
+            sslmode=source.pg_sslmode or "prefer",
+            allowed_schemas=payload.allowed_schemas,
+        )
+    except PostgresConnectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    available_names = {t["full_name"] for t in available_tables}
+    new_allowed = [t for t in payload.allowed_tables if t in available_names] if payload.allowed_tables else source.pg_allowed_tables
+    if payload.allowed_tables == []:
+        new_allowed = []
+
+    selected = payload.selected_table or source.selected_table
+    if selected and selected not in new_allowed:
+        if selected in available_names and payload.selected_table:
+            new_allowed = list(dict.fromkeys([*new_allowed, selected]))
+        else:
+            selected = new_allowed[0] if new_allowed else None
+
+    source.pg_allowed_schemas = payload.allowed_schemas
+    source.pg_allowed_tables = new_allowed
+    source.pg_available_tables = available_tables
+    source.selected_table = selected
+
+    if selected:
+        try:
+            inspection = inspect_postgres_table(
+                host=source.pg_host or "",
+                port=source.pg_port or 5432,
+                database=source.pg_database or "",
+                username=source.pg_username or "",
+                password=password,
+                sslmode=source.pg_sslmode or "prefer",
+                full_table_name=selected,
+                preview_limit=settings.preview_row_limit,
+                query_timeout_ms=settings.query_timeout_ms,
+            )
+            source.row_count = inspection["row_count"]
+            source.column_count = inspection["column_count"]
+            source.columns_metadata = inspection["columns_metadata"]
+            source.preview_rows = inspection["preview_rows"]
+            source.preparation_notes = inspection["preparation_notes"]
+        except PostgresConnectionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        source.row_count = None
+        source.column_count = None
+        source.columns_metadata = []
+        source.preview_rows = []
+        source.preparation_notes = ["No table currently selected."]
+
+    db.commit()
+    db.refresh(source)
+    return source
+
+
+@router.post("/{source_id}/refresh", response_model=BackgroundJobOut, status_code=status.HTTP_202_ACCEPTED)
+def refresh_source(
+    source_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+
+    job_type = "refresh_postgres" if source.source_type == "postgres" else "ingest_file"
+    job = BackgroundJob(
+        job_type=job_type,
+        source_id=source.id,
+        status="queued",
+        max_attempts=3,
+        progress_pct=0,
+        status_message=f"Queued {job_type} job.",
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    dispatch_job(job, db, background_tasks=background_tasks)
+    db.refresh(job)
+    return job
+
+
+@router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_source(source_id: str, db: Session = Depends(get_db)):
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    if source.file_path:
+        fp = Path(source.file_path)
+        if fp.exists():
+            fp.unlink(missing_ok=True)
+    db.delete(source)
+    db.commit()
