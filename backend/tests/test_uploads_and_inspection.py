@@ -167,3 +167,60 @@ def test_messy_csv_currency_headers_and_semicolon_delimiters(client):
     assert "order_date,region,revenue,notes" in cleaned_csv.text
     assert "1200.5" in cleaned_csv.text
     assert "-200.0" in cleaned_csv.text
+
+
+def test_custom_preparation_rules_and_cleaned_export(client):
+    raw_csv = (
+        "addr,region,revenue,noise\n"
+        "\"12 MG Rd, Bangalore\",West,500,x\n"
+        "\"12 MG Rd, Bangalore\",West,500,x\n"
+        "\"45 Palace Rd, Mysore\",,300,y\n"
+    ).encode("utf-8")
+
+    up = client.post(
+        "/api/sources/upload",
+        files={"file": ("leads_raw.csv", io.BytesIO(raw_csv), "text/csv")},
+    )
+    assert up.status_code == 201
+    src_id = up.json()["source"]["id"]
+
+    # Reject dropping all columns
+    bad_rules = client.post(
+        f"/api/sources/{src_id}/preparation-rules",
+        json={"drop_columns": ["addr", "region", "revenue", "noise"], "rename_columns": {}, "fill_missing": {}, "deduplicate": False},
+    )
+    assert bad_rules.status_code == 400
+
+    # Apply valid non-destructive rules
+    ok_rules = client.post(
+        f"/api/sources/{src_id}/preparation-rules",
+        json={
+            "drop_columns": ["noise"],
+            "rename_columns": {"addr": "address"},
+            "fill_missing": {"region": "Unknown"},
+            "deduplicate": True,
+        },
+    )
+    assert ok_rules.status_code == 200
+    updated = ok_rules.json()
+    assert updated["row_count"] == 2
+    assert updated["column_count"] == 3
+    col_names = [c["name"] for c in updated["columns_metadata"]]
+    assert col_names == ["address", "region", "revenue"]
+    assert any("Renamed column(s)" in n for n in updated["preparation_notes"])
+    assert any("Removed 1 duplicate" in n for n in updated["preparation_notes"])
+
+    # Query works against renamed column
+    q = client.post(
+        "/api/questions/ask",
+        json={"source_id": src_id, "question": "Locate all Bangalore rows in address"},
+    )
+    assert q.status_code == 200
+    assert q.json()["row_count"] == 1
+
+    # Exported cleaned CSV reflects all custom rules
+    cleaned = client.get(f"/api/sources/{src_id}/export-cleaned")
+    assert cleaned.status_code == 200
+    assert "address,region,revenue" in cleaned.text
+    assert "Unknown" in cleaned.text
+    assert "noise" not in cleaned.text

@@ -334,7 +334,66 @@ def _read_excel_smart(file_path: Path) -> tuple[pd.DataFrame, list[str]]:
     return pd.DataFrame(), notes
 
 
-def load_dataframe_from_file(file_path: Path, source_type: str) -> tuple[pd.DataFrame, list[dict[str, Any]], list[str]]:
+def _apply_preparation_rules(
+    df: pd.DataFrame,
+    rules: dict[str, Any] | None,
+) -> tuple[pd.DataFrame, list[str]]:
+    """Apply non-destructive user-configured cleanup rules and return transparent disclosure notes."""
+    if not rules:
+        return df, []
+
+    work = df.copy()
+    notes: list[str] = []
+
+    drop_cols = [c for c in (rules.get("drop_columns") or []) if c in work.columns]
+    if drop_cols:
+        if len(drop_cols) >= len(work.columns):
+            raise FileValidationError("Cannot drop all columns from the dataset; keep at least one column.")
+        work = work.drop(columns=drop_cols)
+        notes.append(f"Excluded column(s) per custom rule: {', '.join(drop_cols)}.")
+
+    rename_map = {
+        str(k): str(v).strip()
+        for k, v in (rules.get("rename_columns") or {}).items()
+        if str(k) in work.columns and str(v).strip() and str(k) != str(v).strip()
+    }
+    if rename_map:
+        work = work.rename(columns=rename_map)
+        pairs = ", ".join(f"{k} → {v}" for k, v in rename_map.items())
+        notes.append(f"Renamed column(s) per custom rule: {pairs}.")
+
+    fill_map = {
+        str(k): v
+        for k, v in (rules.get("fill_missing") or {}).items()
+        if str(k) in work.columns and v is not None and str(v) != ""
+    }
+    for col_name, fill_val in fill_map.items():
+        missing_before = int(work[col_name].isna().sum())
+        if missing_before > 0:
+            if pd.api.types.is_numeric_dtype(work[col_name]):
+                try:
+                    cast_val: Any = float(fill_val)
+                    work[col_name] = work[col_name].fillna(cast_val)
+                except ValueError:
+                    work[col_name] = work[col_name].astype(object).fillna(str(fill_val))
+            else:
+                work[col_name] = work[col_name].fillna(str(fill_val))
+            notes.append(f"Filled {missing_before} missing value(s) in '{col_name}' with '{fill_val}'.")
+
+    if rules.get("deduplicate"):
+        before_rows = len(work)
+        work = work.drop_duplicates().reset_index(drop=True)
+        removed = before_rows - len(work)
+        notes.append(f"Removed {removed} duplicate row(s) per custom deduplication rule.")
+
+    return work, notes
+
+
+def load_dataframe_from_file(
+    file_path: Path,
+    source_type: str,
+    rules: dict[str, Any] | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]], list[str]]:
     """Load and validate CSV, Excel, or JSON file into a normalized DataFrame with profiling metadata."""
     if not file_path.exists():
         raise FileValidationError("Uploaded file could not be found on disk.")
@@ -396,6 +455,10 @@ def load_dataframe_from_file(file_path: Path, source_type: str) -> tuple[pd.Data
 
     if df.empty or len(df.columns) == 0:
         raise FileValidationError("Parsed dataset has no rows or columns.")
+
+    if rules:
+        df, rule_notes = _apply_preparation_rules(df, rules)
+        extra_notes.extend(rule_notes)
 
     normalized_df, columns_meta, profile_notes = _normalize_and_profile(df)
     if normalized_df.empty:

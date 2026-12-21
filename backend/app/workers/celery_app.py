@@ -19,4 +19,10 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    beat_schedule={
+        "run-due-schedules-every-5m": {
+            "task": "app.workers.tasks.run_due_schedules_task",
+            "schedule": 300.0,
+        }
+    },
 )

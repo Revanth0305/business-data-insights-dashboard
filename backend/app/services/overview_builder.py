@@ -45,7 +45,11 @@ def build_source_overview(source) -> dict[str, Any]:
     df: pd.DataFrame | None = None
     if source.source_type in ("csv", "excel", "json") and source.file_path:
         try:
-            df, _, _ = load_dataframe_from_file(Path(source.file_path), source.source_type)
+            df, _, _ = load_dataframe_from_file(
+                Path(source.file_path),
+                source.source_type,
+                rules=getattr(source, "preparation_rules", None),
+            )
         except Exception:
             df = None
     elif source.preview_rows:

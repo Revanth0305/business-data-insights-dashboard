@@ -33,10 +33,13 @@ def init_db() -> None:
     inspector = inspect(engine)
     if "data_sources" in inspector.get_table_names():
         existing_cols = {col["name"] for col in inspector.get_columns("data_sources")}
+        col_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
         if "pg_relationships" not in existing_cols:
-            col_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE data_sources ADD COLUMN pg_relationships {col_type} DEFAULT '[]'"))
+        if "preparation_rules" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE data_sources ADD COLUMN preparation_rules {col_type} DEFAULT '{{}}'"))
 
 
 def get_db() -> Generator[Session, None, None]:

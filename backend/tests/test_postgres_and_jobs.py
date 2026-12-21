@@ -315,3 +315,35 @@ def test_postgres_multitable_fk_join_and_celery_dispatch(client, monkeypatch):
     assert ref_resp.status_code == 202
     assert ref_resp.json()["celery_task_id"] == "celery-task-xyz"
     get_settings.cache_clear()
+
+
+def test_scheduled_backup_and_due_runner(client):
+    # Create a workspace backup schedule
+    sched_resp = client.post(
+        "/api/jobs/schedules",
+        json={"name": "Nightly Backup", "job_type": "backup_workspace", "interval_minutes": 60, "enabled": True},
+    )
+    assert sched_resp.status_code == 201
+    sched_id = sched_resp.json()["id"]
+
+    # Trigger immediately
+    run_resp = client.post(f"/api/jobs/schedules/{sched_id}/run")
+    assert run_resp.status_code == 202
+    job = client.get(f"/api/jobs/{run_resp.json()['id']}").json()
+    assert job["status"] == "succeeded"
+
+    # Backup artifact appears and downloads cleanly
+    backups = client.get("/api/jobs/backups").json()
+    assert len(backups) >= 1
+    fname = backups[0]["filename"]
+    dl = client.get(f"/api/jobs/backups/{fname}")
+    assert dl.status_code == 200
+    snap = dl.json()
+    assert "sources" in snap and "saved_reports" in snap
+    assert "pg_password_encrypted" not in dl.text
+
+    # Pause & delete schedule
+    patch_resp = client.patch(f"/api/jobs/schedules/{sched_id}", json={"enabled": False})
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["enabled"] is False
+    assert client.delete(f"/api/jobs/schedules/{sched_id}").status_code == 204

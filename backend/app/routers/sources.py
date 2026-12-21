@@ -11,6 +11,7 @@ from app.schemas import (
     DataSourceOut,
     PostgresAccessUpdateRequest,
     PostgresConnectRequest,
+    PreparationRulesRequest,
     SourceOverviewOut,
     UploadResponse,
 )
@@ -21,7 +22,12 @@ from app.security import (
     resolve_safe_upload_path,
     sanitize_filename,
 )
-from app.services.file_ingestion import FileValidationError, detect_source_type, load_dataframe_from_file
+from app.services.file_ingestion import (
+    FileValidationError,
+    dataframe_to_json_rows,
+    detect_source_type,
+    load_dataframe_from_file,
+)
 from app.services.postgres_connector import (
     PostgresConnectionError,
     discover_table_relationships,
@@ -73,7 +79,11 @@ def export_cleaned_dataset(source_id: str, db: Session = Depends(get_db)):
             detail="Cleaned dataset CSV export is supported for uploaded file sources. Use Reports for PostgreSQL query exports.",
         )
     try:
-        df, _, _ = load_dataframe_from_file(Path(source.file_path), source.source_type)
+        df, _, _ = load_dataframe_from_file(
+            Path(source.file_path),
+            source.source_type,
+            rules=source.preparation_rules or None,
+        )
     except FileValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -84,6 +94,44 @@ def export_cleaned_dataset(source_id: str, db: Session = Depends(get_db)):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{safe_base}_cleaned.csv"'},
     )
+
+
+@router.post("/{source_id}/preparation-rules", response_model=DataSourceOut)
+def update_preparation_rules(
+    source_id: str,
+    payload: PreparationRulesRequest,
+    db: Session = Depends(get_db),
+):
+    settings = get_settings()
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    if source.source_type not in ("csv", "excel", "json") or not source.file_path:
+        raise HTTPException(
+            status_code=400,
+            detail="Custom preparation rules are supported for uploaded file sources.",
+        )
+
+    rules_dict = payload.model_dump()
+    try:
+        df, columns_meta, prep_notes = load_dataframe_from_file(
+            Path(source.file_path),
+            source.source_type,
+            rules=rules_dict,
+        )
+    except FileValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    source.preparation_rules = rules_dict
+    source.row_count = int(len(df))
+    source.column_count = int(len(df.columns))
+    source.columns_metadata = columns_meta
+    source.preview_rows = dataframe_to_json_rows(df, limit=settings.preview_row_limit)
+    source.preparation_notes = prep_notes
+    source.status = "ready"
+    db.commit()
+    db.refresh(source)
+    return source
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

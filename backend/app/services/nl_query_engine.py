@@ -1700,7 +1700,11 @@ def answer_question_for_source(
     if source.source_type in ("csv", "excel", "json"):
         if not source.file_path:
             return QueryOutcome(status="error", error_message="Source file path is missing.")
-        df, _, _ = load_dataframe_from_file(Path(source.file_path), source.source_type)
+        df, _, _ = load_dataframe_from_file(
+            Path(source.file_path),
+            source.source_type,
+            rules=getattr(source, "preparation_rules", None),
+        )
         return _run_dataframe_query(question, df, source.columns_metadata or [], max_rows)
 
     if source.source_type == "postgres":

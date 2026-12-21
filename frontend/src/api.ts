@@ -1,9 +1,12 @@
 import type {
   AssistantSuggestionResponse,
   BackgroundJob,
+  BackupArtifact,
   DataSource,
+  PreparationRules,
   QuestionRecord,
   SavedReport,
+  ScheduledJob,
   SourceOverview,
 } from "./types";
 
@@ -34,6 +37,12 @@ export const api = {
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
   getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
   exportCleanedSourceUrl: (id: string) => `${API_BASE}/api/sources/${id}/export-cleaned`,
+  updatePreparationRules: (id: string, rules: PreparationRules) =>
+    request<DataSource>(`/api/sources/${id}/preparation-rules`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(rules),
+    }),
 
   uploadFile: (file: File, name?: string) => {
     const form = new FormData();
@@ -120,4 +129,28 @@ export const api = {
   getJob: (jobId: string) => request<BackgroundJob>(`/api/jobs/${jobId}`),
   retryJob: (jobId: string) => request<BackgroundJob>(`/api/jobs/${jobId}/retry`, { method: "POST" }),
   runCleanup: () => request<{ status: string; removed_sources: number; removed_history: number }>("/api/jobs/cleanup", { method: "POST" }),
+
+  listSchedules: () => request<ScheduledJob[]>("/api/jobs/schedules"),
+  createSchedule: (payload: {
+    name: string;
+    job_type: "backup_workspace" | "refresh_source" | "cleanup_expired";
+    source_id?: string | null;
+    interval_minutes: number;
+    enabled?: boolean;
+  }) =>
+    request<ScheduledJob>("/api/jobs/schedules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  updateSchedule: (id: string, payload: { enabled?: boolean; interval_minutes?: number }) =>
+    request<ScheduledJob>(`/api/jobs/schedules/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  runScheduleNow: (id: string) => request<BackgroundJob>(`/api/jobs/schedules/${id}/run`, { method: "POST" }),
+  deleteSchedule: (id: string) => request<void>(`/api/jobs/schedules/${id}`, { method: "DELETE" }),
+  listBackups: () => request<BackupArtifact[]>("/api/jobs/backups"),
+  backupDownloadUrl: (filename: string) => `${API_BASE}/api/jobs/backups/${encodeURIComponent(filename)}`,
 };

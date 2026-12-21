@@ -28,6 +28,13 @@ export interface TableRelationship {
   constraint_name?: string | null;
 }
 
+export interface PreparationRules {
+  drop_columns: string[];
+  rename_columns: Record<string, string>;
+  fill_missing: Record<string, string>;
+  deduplicate: boolean;
+}
+
 export interface DataSource {
   id: string;
   name: string;
@@ -51,6 +58,7 @@ export interface DataSource {
   columns_metadata: ColumnInfo[];
   preview_rows: Record<string, unknown>[];
   preparation_notes: string[];
+  preparation_rules?: PreparationRules;
   created_at: string;
   updated_at: string;
   expires_at: string | null;
@@ -159,4 +167,25 @@ export interface SourceOverview {
   chart_caption: string;
   breakdown_title: string;
   breakdown_items: BreakdownItem[];
+}
+
+export interface ScheduledJob {
+  id: string;
+  name: string;
+  job_type: "backup_workspace" | "refresh_source" | "cleanup_expired";
+  source_id: string | null;
+  interval_minutes: number;
+  enabled: boolean;
+  last_status: string | null;
+  last_job_id: string | null;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackupArtifact {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
 }

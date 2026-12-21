@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { BookmarkPlus, Code2, Download, Send, Sparkles } from "lucide-react";
+import { BookmarkPlus, Code2, Download, Filter, Send, SlidersHorizontal, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type {
   AssistantSuggestionResponse,
@@ -142,6 +142,21 @@ export const InspectAndAskPanel: React.FC<Props> = ({
   const [savingReport, setSavingReport] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
+  // Custom preparation rules state (Data Inspector)
+  const [dropCols, setDropCols] = useState<string[]>([]);
+  const [renameFrom, setRenameFrom] = useState("");
+  const [renameTo, setRenameTo] = useState("");
+  const [fillCol, setFillCol] = useState("");
+  const [fillVal, setFillVal] = useState("");
+  const [deduplicate, setDeduplicate] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
+
+  // Quick structured filter builder (Ask & Query Assistant)
+  const [showFilterBuilder, setShowFilterBuilder] = useState(false);
+  const [filterCol, setFilterCol] = useState("");
+  const [filterOp, setFilterOp] = useState("contains");
+  const [filterVal, setFilterVal] = useState("");
+
   useEffect(() => {
     setActiveResult(null);
     setSuggestions(null);
@@ -151,6 +166,13 @@ export const InspectAndAskPanel: React.FC<Props> = ({
       setHistory([]);
       return;
     }
+    const rules = source.preparation_rules;
+    setDropCols(rules?.drop_columns || []);
+    setDeduplicate(Boolean(rules?.deduplicate));
+    const firstCol = source.columns_metadata[0]?.name || "";
+    setRenameFrom(firstCol);
+    setFillCol(firstCol);
+    setFilterCol(firstCol);
     api
       .listQuestions(source.id)
       .then((items) => {
@@ -281,6 +303,61 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     }
   }
 
+  async function handleApplyPrepRules(reset = false) {
+    if (!source) return;
+    setSavingRules(true);
+    setError(null);
+    try {
+      const existingRename = reset ? {} : { ...(source.preparation_rules?.rename_columns || {}) };
+      if (!reset && renameFrom && renameTo.trim() && renameFrom !== renameTo.trim()) {
+        existingRename[renameFrom] = renameTo.trim();
+      }
+      const existingFill = reset ? {} : { ...(source.preparation_rules?.fill_missing || {}) };
+      if (!reset && fillCol && fillVal.trim()) {
+        existingFill[fillCol] = fillVal.trim();
+      }
+      await api.updatePreparationRules(
+        source.id,
+        reset
+          ? { drop_columns: [], rename_columns: {}, fill_missing: {}, deduplicate: false }
+          : {
+              drop_columns: dropCols,
+              rename_columns: existingRename,
+              fill_missing: existingFill,
+              deduplicate,
+            }
+      );
+      if (reset) {
+        setDropCols([]);
+        setDeduplicate(false);
+      }
+      setRenameTo("");
+      setFillVal("");
+      await onSourceUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to apply cleanup rules.");
+    } finally {
+      setSavingRules(false);
+    }
+  }
+
+  function appendStructuredFilter() {
+    if (!filterCol || !filterVal.trim()) return;
+    const val = filterVal.trim();
+    const clause =
+      filterOp === "contains"
+        ? `${filterCol} contains "${val}"`
+        : filterOp === "eq"
+        ? `where ${filterCol} is "${val}"`
+        : filterOp === "neq"
+        ? `excluding "${val}"`
+        : filterOp === "gt"
+        ? `where ${filterCol} > ${val}`
+        : `where ${filterCol} < ${val}`;
+    setQuestion((prev) => (prev.trim() ? `${prev.trim()} ${clause}` : `Show all records where ${clause}`));
+    setFilterVal("");
+  }
+
   // Dedicated Inspector View
   if (mode === "inspector") {
     const rels = source.pg_relationships || [];
@@ -369,6 +446,118 @@ export const InspectAndAskPanel: React.FC<Props> = ({
                 <li key={i}>{n}</li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {source.source_type !== "postgres" && source.status === "ready" && (
+          <div className="glass-card stack">
+            <div className="space-between">
+              <div className="row" style={{ gap: "0.5rem" }}>
+                <SlidersHorizontal size={16} color="#818cf8" />
+                <h2 className="card-title" style={{ margin: 0 }}>
+                  Custom Cleanup & Preparation Rules (Non-Destructive)
+                </h2>
+              </div>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={savingRules}
+                  onClick={() => handleApplyPrepRules(true)}
+                >
+                  Reset All Rules
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={savingRules}
+                  onClick={() => handleApplyPrepRules(false)}
+                >
+                  {savingRules ? "Applying..." : "Apply Rules"}
+                </button>
+              </div>
+            </div>
+
+            {error && <div className="alert alert-error">{error}</div>}
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="rename-from">Rename Column</label>
+                <div className="row" style={{ flexWrap: "nowrap" }}>
+                  <select
+                    id="rename-from"
+                    value={renameFrom}
+                    onChange={(e) => setRenameFrom(e.target.value)}
+                    style={{ flex: 1 }}
+                  >
+                    {source.columns_metadata.map((c) => (
+                      <option key={c.name} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="New column name"
+                    placeholder="New name..."
+                    value={renameTo}
+                    onChange={(e) => setRenameTo(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="fill-col">Fill Missing Values</label>
+                <div className="row" style={{ flexWrap: "nowrap" }}>
+                  <select
+                    id="fill-col"
+                    value={fillCol}
+                    onChange={(e) => setFillCol(e.target.value)}
+                    style={{ flex: 1 }}
+                  >
+                    {source.columns_metadata.map((c) => (
+                      <option key={c.name} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="Fill missing value with"
+                    placeholder="Default value..."
+                    value={fillVal}
+                    onChange={(e) => setFillVal(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="space-between">
+              <label className="row muted" style={{ fontSize: "0.82rem", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={deduplicate}
+                  onChange={(e) => setDeduplicate(e.target.checked)}
+                />
+                Remove exact duplicate rows
+              </label>
+              <div className="row">
+                <span className="muted" style={{ fontSize: "0.78rem" }}>Drop columns:</span>
+                {source.columns_metadata.slice(0, 8).map((c) => {
+                  const dropped = dropCols.includes(c.name);
+                  return (
+                    <label key={c.name} className="chip" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
+                      <input
+                        type="checkbox"
+                        checked={dropped}
+                        onChange={() =>
+                          setDropCols((prev) =>
+                            prev.includes(c.name) ? prev.filter((x) => x !== c.name) : [...prev, c.name]
+                          )
+                        }
+                      />
+                      {c.name}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -751,6 +940,14 @@ export const InspectAndAskPanel: React.FC<Props> = ({
               <button
                 type="button"
                 className="btn btn-sm"
+                onClick={() => setShowFilterBuilder((v) => !v)}
+                disabled={source.status !== "ready"}
+              >
+                <Filter size={13} /> Filter
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
                 onClick={handleGetSuggestions}
                 disabled={source.status !== "ready"}
               >
@@ -763,6 +960,46 @@ export const InspectAndAskPanel: React.FC<Props> = ({
               )}
             </div>
           </div>
+
+          {showFilterBuilder && source.columns_metadata.length > 0 && (
+            <div className="row" style={{ padding: "0.5rem", borderRadius: 10, background: "rgba(9,14,28,0.65)", border: "1px solid var(--border)" }}>
+              <select
+                aria-label="Filter column"
+                className="select-inline"
+                value={filterCol}
+                onChange={(e) => setFilterCol(e.target.value)}
+                style={{ padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
+              >
+                {source.columns_metadata.map((c) => (
+                  <option key={c.name} value={c.name}>{c.name}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter operator"
+                className="select-inline"
+                value={filterOp}
+                onChange={(e) => setFilterOp(e.target.value)}
+                style={{ padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
+              >
+                <option value="contains">contains</option>
+                <option value="eq">equals</option>
+                <option value="neq">excludes</option>
+                <option value="gt">&gt;</option>
+                <option value="lt">&lt;</option>
+              </select>
+              <input
+                aria-label="Filter value"
+                placeholder="Value..."
+                value={filterVal}
+                onChange={(e) => setFilterVal(e.target.value)}
+                className="select-inline"
+                style={{ flex: 1, minWidth: 90, padding: "0.32rem 0.5rem", fontSize: "0.78rem" }}
+              />
+              <button type="button" className="btn btn-sm" onClick={appendStructuredFilter}>
+                Add
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleAsk} className="stack" style={{ gap: "0.6rem" }}>
             <div className="field">

@@ -294,7 +294,7 @@ export const App: React.FC = () => {
           <ReportsPanel reports={reports} onReportsChanged={loadReports} />
         )}
 
-        {section === "jobs" && <JobsPanel jobs={jobs} onRefreshJobs={loadJobs} />}
+        {section === "jobs" && <JobsPanel jobs={jobs} sources={sources} onRefreshJobs={loadJobs} />}
       </main>
     </div>
   );

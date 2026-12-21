@@ -53,6 +53,7 @@ class DataSourceOut(BaseModel):
     columns_metadata: list[ColumnInfo] = Field(default_factory=list)
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
     preparation_notes: list[str] = Field(default_factory=list)
+    preparation_rules: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
     expires_at: datetime | None = None
@@ -205,3 +206,46 @@ class SourceOverviewOut(BaseModel):
     chart_caption: str = ""
     breakdown_title: str = ""
     breakdown_items: list[BreakdownItem] = Field(default_factory=list)
+
+
+class PreparationRulesRequest(BaseModel):
+    drop_columns: list[str] = Field(default_factory=list)
+    rename_columns: dict[str, str] = Field(default_factory=dict)
+    fill_missing: dict[str, str] = Field(default_factory=dict)
+    deduplicate: bool = False
+
+
+class ScheduledJobCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    job_type: Literal["backup_workspace", "refresh_source", "cleanup_expired"]
+    source_id: str | None = None
+    interval_minutes: int = Field(default=1440, ge=5, le=43200)
+    enabled: bool = True
+
+
+class ScheduledJobUpdate(BaseModel):
+    enabled: bool | None = None
+    interval_minutes: int | None = Field(default=None, ge=5, le=43200)
+
+
+class ScheduledJobOut(BaseModel):
+    id: str
+    name: str
+    job_type: str
+    source_id: str | None = None
+    interval_minutes: int
+    enabled: bool
+    last_status: str | None = None
+    last_job_id: str | None = None
+    last_run_at: datetime | None = None
+    next_run_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class BackupArtifactOut(BaseModel):
+    filename: str
+    size_bytes: int
+    created_at: datetime
