@@ -11,6 +11,7 @@ import {
   LineChart,
   Pie,
   PieChart,
+  ReferenceDot,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -26,6 +27,8 @@ interface Props {
   sourceLabel?: string;
   badgeLabel?: string;
   height?: number;
+  activeSliceValue?: string | null;
+  onSliceSelect?: (value: string) => void;
 }
 
 export const ChartRenderer: React.FC<Props> = ({
@@ -34,6 +37,8 @@ export const ChartRenderer: React.FC<Props> = ({
   sourceLabel,
   badgeLabel,
   height = 295,
+  activeSliceValue,
+  onSliceSelect,
 }) => {
   const [overrideType, setOverrideType] = useState<"auto" | "area" | "bar" | "line">("auto");
 
@@ -43,12 +48,34 @@ export const ChartRenderer: React.FC<Props> = ({
 
   const activeType = overrideType === "auto" ? config.chart_type : overrideType;
 
+  // Compute peak point for Area/Line annotation
+  const primarySeriesKey = config.series[0]?.data_key;
+  let peakRow: Record<string, unknown> | null = null;
+  if (primarySeriesKey && (activeType === "area" || activeType === "line")) {
+    let bestVal = -Infinity;
+    for (const r of rows) {
+      const v = Number(r[primarySeriesKey]);
+      if (Number.isFinite(v) && v > bestVal) {
+        bestVal = v;
+        peakRow = r;
+      }
+    }
+  }
+
   const tooltipStyle = {
     backgroundColor: "#0f172a",
     border: "1px solid rgba(148, 163, 184, 0.25)",
     borderRadius: "10px",
     color: "#f8fafc",
     fontSize: "0.82rem",
+  };
+
+  const handleBarClick = (entry: Record<string, unknown>) => {
+    if (!onSliceSelect) return;
+    const val = entry?.[config.x_key];
+    if (val !== undefined && val !== null) {
+      onSliceSelect(String(val));
+    }
   };
 
   return (
@@ -62,6 +89,7 @@ export const ChartRenderer: React.FC<Props> = ({
           <span className="muted" style={{ fontSize: "0.78rem" }}>
             {sourceLabel ? `${sourceLabel} · ` : ""}
             {config.x_label} vs {config.y_label}
+            {onSliceSelect && (activeType === "bar" || activeType === "pie") ? " · Click any bar to filter" : ""}
           </span>
         </div>
 
@@ -82,7 +110,7 @@ export const ChartRenderer: React.FC<Props> = ({
       <div style={{ width: "100%", height }}>
         <ResponsiveContainer width="100%" height="100%">
           {activeType === "line" ? (
-            <LineChart data={rows} margin={{ top: 10, right: 16, left: 0, bottom: 18 }}>
+            <LineChart data={rows} margin={{ top: 18, right: 20, left: 0, bottom: 18 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" />
               <XAxis dataKey={config.x_key} stroke="#94a3b8" fontSize={11} tickLine={false} />
               <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
@@ -97,18 +125,34 @@ export const ChartRenderer: React.FC<Props> = ({
                   stroke={PALETTE[idx % PALETTE.length]}
                   strokeWidth={2.6}
                   dot={{ r: 3.5, fill: PALETTE[idx % PALETTE.length] }}
-                  activeDot={{ r: 5 }}
+                  activeDot={{ r: 6 }}
                 />
               ))}
+              {peakRow && primarySeriesKey && (
+                <ReferenceDot
+                  x={String(peakRow[config.x_key])}
+                  y={Number(peakRow[primarySeriesKey])}
+                  r={5}
+                  fill="#22d3ee"
+                  stroke="#f8fafc"
+                  strokeWidth={2}
+                  label={{
+                    value: `Peak: ${Number(peakRow[primarySeriesKey]).toLocaleString()}`,
+                    position: "top",
+                    fill: "#a5f3fc",
+                    fontSize: 11,
+                  }}
+                />
+              )}
             </LineChart>
           ) : activeType === "area" ? (
-            <AreaChart data={rows} margin={{ top: 10, right: 16, left: 0, bottom: 18 }}>
+            <AreaChart data={rows} margin={{ top: 18, right: 20, left: 0, bottom: 18 }}>
               <defs>
                 {config.series.map((s, idx) => {
                   const color = PALETTE[idx % PALETTE.length];
                   return (
                     <linearGradient key={s.data_key} id={`grad-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor={color} stopOpacity={0.45} />
+                      <stop offset="5%" stopColor={color} stopOpacity={0.48} />
                       <stop offset="95%" stopColor={color} stopOpacity={0.02} />
                     </linearGradient>
                   );
@@ -126,10 +170,26 @@ export const ChartRenderer: React.FC<Props> = ({
                   dataKey={s.data_key}
                   name={s.label}
                   stroke={PALETTE[idx % PALETTE.length]}
-                  strokeWidth={2.4}
+                  strokeWidth={2.5}
                   fill={`url(#grad-${idx})`}
                 />
               ))}
+              {peakRow && primarySeriesKey && (
+                <ReferenceDot
+                  x={String(peakRow[config.x_key])}
+                  y={Number(peakRow[primarySeriesKey])}
+                  r={5}
+                  fill="#22d3ee"
+                  stroke="#f8fafc"
+                  strokeWidth={2}
+                  label={{
+                    value: `Peak: ${Number(peakRow[primarySeriesKey]).toLocaleString()}`,
+                    position: "top",
+                    fill: "#a5f3fc",
+                    fontSize: 11,
+                  }}
+                />
+              )}
             </AreaChart>
           ) : activeType === "pie" && config.series.length === 1 ? (
             <PieChart>
@@ -145,10 +205,19 @@ export const ChartRenderer: React.FC<Props> = ({
                 outerRadius={104}
                 paddingAngle={3}
                 label={{ fill: "#e2e8f0", fontSize: 11 }}
+                onClick={(entry) => handleBarClick(entry as Record<string, unknown>)}
+                style={{ cursor: onSliceSelect ? "pointer" : "default" }}
               >
-                {rows.map((_, idx) => (
-                  <Cell key={idx} fill={PALETTE[idx % PALETTE.length]} />
-                ))}
+                {rows.map((r, idx) => {
+                  const isDimmed = activeSliceValue && String(r[config.x_key]) !== activeSliceValue;
+                  return (
+                    <Cell
+                      key={idx}
+                      fill={PALETTE[idx % PALETTE.length]}
+                      fillOpacity={isDimmed ? 0.35 : 1}
+                    />
+                  );
+                })}
               </Pie>
             </PieChart>
           ) : (
@@ -165,7 +234,20 @@ export const ChartRenderer: React.FC<Props> = ({
                   name={s.label}
                   fill={PALETTE[idx % PALETTE.length]}
                   radius={[6, 6, 0, 0]}
-                />
+                  onClick={(entry) => handleBarClick(entry as Record<string, unknown>)}
+                  style={{ cursor: onSliceSelect ? "pointer" : "default" }}
+                >
+                  {rows.map((r, cIdx) => {
+                    const isDimmed = activeSliceValue && String(r[config.x_key]) !== activeSliceValue;
+                    return (
+                      <Cell
+                        key={cIdx}
+                        fill={PALETTE[idx % PALETTE.length]}
+                        fillOpacity={isDimmed ? 0.35 : 1}
+                      />
+                    );
+                  })}
+                </Bar>
               ))}
             </BarChart>
           )}

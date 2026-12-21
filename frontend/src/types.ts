@@ -78,6 +78,18 @@ export interface ChartConfig {
   series: ChartSeries[];
 }
 
+export interface QueryLineage {
+  source_name: string;
+  source_type: string;
+  target_table?: string | null;
+  engine: string;
+  rows_scanned: number;
+  rows_returned: number;
+  filters_applied: string[];
+  prep_rules_applied: string[];
+  execution_ms?: number | null;
+}
+
 export interface QuestionRecord {
   id: string;
   source_id: string;
@@ -93,6 +105,7 @@ export interface QuestionRecord {
   row_count: number;
   truncated: boolean;
   chart_config: ChartConfig | null;
+  lineage?: QueryLineage | null;
   ai_assisted: boolean;
   ai_summary: string | null;
   execution_ms: number | null;
@@ -104,6 +117,7 @@ export interface SavedReport {
   id: string;
   owner_id?: string | null;
   visibility: "private" | "shared";
+  is_pinned: boolean;
   title: string;
   description: string | null;
   source_id: string | null;
@@ -151,6 +165,20 @@ export interface BreakdownItem {
   pct: number;
 }
 
+export interface AutoInsight {
+  title: string;
+  detail: string;
+  severity: "info" | "positive" | "warning";
+  suggested_question?: string | null;
+}
+
+export interface DemoDatasetInfo {
+  key: string;
+  name: string;
+  filename: string;
+  description: string;
+}
+
 export interface SourceOverview {
   source_id: string;
   total_rows: number;
@@ -168,7 +196,10 @@ export interface SourceOverview {
   chart_rows: Record<string, unknown>[];
   chart_caption: string;
   breakdown_title: string;
+  breakdown_column?: string | null;
+  breakdown_mode?: "eq" | "contains";
   breakdown_items: BreakdownItem[];
+  auto_insights: AutoInsight[];
 }
 
 export interface ScheduledJob {

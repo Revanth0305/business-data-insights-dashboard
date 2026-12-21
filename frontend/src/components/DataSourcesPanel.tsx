@@ -1,7 +1,7 @@
-import React, { useState } from "react";
-import { Database, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Database, RefreshCw, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react";
 import { api } from "../api";
-import type { DataSource } from "../types";
+import type { DataSource, DemoDatasetInfo } from "../types";
 
 interface Props {
   sources: DataSource[];
@@ -32,6 +32,26 @@ export const DataSourcesPanel: React.FC<Props> = ({
   const [pgPassword, setPgPassword] = useState("");
   const [pgSslmode, setPgSslmode] = useState("prefer");
   const [pgSchemas, setPgSchemas] = useState("public");
+  const [demos, setDemos] = useState<DemoDatasetInfo[]>([]);
+
+  useEffect(() => {
+    api.listDemoDatasets().then(setDemos).catch(() => {});
+  }, []);
+
+  async function handleLoadDemo(key: string) {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await api.loadDemoDataset(key);
+      await onSourcesChanged();
+      onSelectSource(res.source.id);
+      onJobCreated?.();
+    } catch (err) {
+      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Failed to load demo dataset." });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
@@ -116,7 +136,34 @@ export const DataSourcesPanel: React.FC<Props> = ({
   }
 
   return (
-    <div className="bento-main" style={{ alignItems: "start" }}>
+    <div className="stack">
+      {demos.length > 0 && (
+        <div className="glass-card card-aurora-teal stack">
+          <div className="row" style={{ gap: "0.5rem" }}>
+            <Sparkles size={16} color="#22d3ee" />
+            <h2 className="card-title" style={{ margin: 0 }}>1-Click Demo Datasets (Instant Tryout)</h2>
+          </div>
+          <div className="grid-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))" }}>
+            {demos.map((d) => (
+              <button
+                key={d.key}
+                type="button"
+                className="source-item"
+                style={{ textAlign: "left" }}
+                disabled={busy}
+                onClick={() => handleLoadDemo(d.key)}
+              >
+                <strong style={{ fontSize: "0.88rem", color: "#a5f3fc" }}>{d.name}</strong>
+                <div className="muted" style={{ fontSize: "0.77rem", marginTop: "0.25rem" }}>
+                  {d.description}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="bento-main" style={{ alignItems: "start" }}>
       <div className="glass-card stack">
         <div className="space-between">
           <h2 className="card-title" style={{ fontSize: "1.05rem" }}>Connect or Upload Data Source</h2>
@@ -316,6 +363,7 @@ export const DataSourcesPanel: React.FC<Props> = ({
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 };

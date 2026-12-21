@@ -116,6 +116,7 @@ class QuestionHistoryOut(BaseModel):
     row_count: int = 0
     truncated: bool = False
     chart_config: ChartConfig | None = None
+    lineage: dict[str, Any] | None = None
     ai_assisted: bool = False
     ai_summary: str | None = None
     execution_ms: int | None = None
@@ -136,10 +137,15 @@ class ReportVisibilityUpdate(BaseModel):
     visibility: Literal["private", "shared"]
 
 
+class ReportPinUpdate(BaseModel):
+    is_pinned: bool
+
+
 class SavedReportOut(BaseModel):
     id: str
     owner_id: str | None = None
     visibility: str = "private"
+    is_pinned: bool = False
     title: str
     description: str | None = None
     source_id: str | None = None
@@ -202,6 +208,13 @@ class BreakdownItem(BaseModel):
     pct: float
 
 
+class AutoInsight(BaseModel):
+    title: str
+    detail: str
+    severity: Literal["info", "positive", "warning"] = "info"
+    suggested_question: str | None = None
+
+
 class SourceOverviewOut(BaseModel):
     source_id: str
     total_rows: int
@@ -213,7 +226,10 @@ class SourceOverviewOut(BaseModel):
     chart_rows: list[dict[str, Any]] = Field(default_factory=list)
     chart_caption: str = ""
     breakdown_title: str = ""
+    breakdown_column: str | None = None
+    breakdown_mode: Literal["eq", "contains"] = "eq"
     breakdown_items: list[BreakdownItem] = Field(default_factory=list)
+    auto_insights: list[AutoInsight] = Field(default_factory=list)
 
 
 class PreparationRulesRequest(BaseModel):

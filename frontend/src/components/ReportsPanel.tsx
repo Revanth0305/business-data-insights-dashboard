@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Code2, Download, FileText, Globe, Lock, Trash2 } from "lucide-react";
+import { Code2, Download, FileText, Globe, Lock, Pin, PinOff, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { SavedReport } from "../types";
 import { ChartRenderer } from "./ChartRenderer";
@@ -24,6 +24,11 @@ export const ReportsPanel: React.FC<Props> = ({ reports, onReportsChanged }) => 
   async function handleToggleVisibility(rep: SavedReport) {
     const next = rep.visibility === "shared" ? "private" : "shared";
     await api.updateReportVisibility(rep.id, next);
+    await onReportsChanged();
+  }
+
+  async function handleTogglePin(rep: SavedReport) {
+    await api.updateReportPin(rep.id, !rep.is_pinned);
     await onReportsChanged();
   }
 
@@ -99,6 +104,13 @@ export const ReportsPanel: React.FC<Props> = ({ reports, onReportsChanged }) => 
               </p>
             </div>
             <div className="row">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => handleTogglePin(active)}
+              >
+                {active.is_pinned ? <><PinOff size={13} /> Unpin Board</> : <><Pin size={13} /> Pin to Board</>}
+              </button>
               <button
                 type="button"
                 className="btn btn-sm"

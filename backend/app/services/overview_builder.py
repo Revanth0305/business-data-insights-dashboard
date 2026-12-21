@@ -8,12 +8,11 @@ from app.services.nl_query_engine import extract_location_series
 
 
 def build_source_overview(source) -> dict[str, Any]:
-    """Compute real BI overview KPIs, primary chart, and category/location breakdown for a ready source."""
+    """Compute real BI overview KPIs, primary chart, breakdown, and statistical auto-insights."""
     cols_meta = source.columns_metadata or []
     total_rows = int(source.row_count or 0)
     total_columns = int(source.column_count or len(cols_meta))
 
-    # Exact completeness percentage from non-missing cells
     if total_rows > 0 and total_columns > 0 and cols_meta:
         total_cells = total_rows * total_columns
         missing_cells = sum(int(c.get("missing_count") or 0) for c in cols_meta)
@@ -40,7 +39,10 @@ def build_source_overview(source) -> dict[str, Any]:
     chart_rows: list[dict[str, Any]] = []
     chart_caption = ""
     breakdown_title = "Category Distribution"
+    breakdown_column: str | None = None
+    breakdown_mode: str = "eq"
     breakdown_items: list[dict[str, Any]] = []
+    auto_insights: list[dict[str, Any]] = []
 
     df: pd.DataFrame | None = None
     if source.source_type in ("csv", "excel", "json") and source.file_path:
@@ -83,8 +85,22 @@ def build_source_overview(source) -> dict[str, Any]:
                     )
                     chart_caption = f"Auto-generated monthly trend of {m_col} from '{d_col}'."
 
+                    # Trend spike/drop Auto-Insight
+                    prev_val = float(grouped.iloc[-2][m_col])
+                    last_val = float(grouped.iloc[-1][m_col])
+                    if prev_val != 0:
+                        delta_pct = round(((last_val - prev_val) / abs(prev_val)) * 100.0, 1)
+                        direction = "up" if delta_pct >= 0 else "down"
+                        auto_insights.append(
+                            {
+                                "title": f"Latest Period {direction.title()} ({delta_pct:+.1f}%)",
+                                "detail": f"{grouped.iloc[-1]['period']} {m_col} moved to {last_val:,.2f} vs {prev_val:,.2f} in {grouped.iloc[-2]['period']}.",
+                                "severity": "positive" if delta_pct >= 0 else "warning",
+                                "suggested_question": f"What were monthly {m_col} over time?",
+                            }
+                        )
+
         if primary_chart is None and text_cols:
-            # Prefer a low-cardinality dimension first, or extract location from address-like columns
             low_card = [c for c in text_cols if 2 <= df[c].dropna().nunique() <= 25]
             addr_cols = [c for c in text_cols if any(k in c.lower() for k in ("address", "location", "city", "area"))]
             if low_card:
@@ -131,6 +147,8 @@ def build_source_overview(source) -> dict[str, Any]:
             addr_cols = [c for c in text_cols if any(k in c.lower() for k in ("address", "location", "city", "area"))]
             if low_card:
                 c_col = low_card[0]
+                breakdown_column = c_col
+                breakdown_mode = "eq"
                 if numeric_cols:
                     m_col = numeric_cols[0]
                     s = df.groupby(c_col)[m_col].sum().sort_values(ascending=False)
@@ -150,6 +168,8 @@ def build_source_overview(source) -> dict[str, Any]:
                     ]
             elif addr_cols:
                 a_col = addr_cols[0]
+                breakdown_column = a_col
+                breakdown_mode = "contains"
                 extracted = extract_location_series(df[a_col]).dropna()
                 if not extracted.empty:
                     vc = extracted.value_counts()
@@ -159,6 +179,73 @@ def build_source_overview(source) -> dict[str, Any]:
                         {"label": str(k), "count": int(v), "pct": round((float(v) / total_v) * 100.0, 1)}
                         for k, v in vc.head(6).items()
                     ]
+
+        # 3. Concentration / Pareto Auto-Insight
+        if len(breakdown_items) >= 2:
+            top2_pct = round(sum(float(i["pct"]) for i in breakdown_items[:2]), 1)
+            top2_names = " & ".join(str(i["label"]) for i in breakdown_items[:2])
+            if top2_pct >= 45.0:
+                auto_insights.append(
+                    {
+                        "title": f"Top-Heavy Concentration ({top2_pct}%)",
+                        "detail": f"{top2_names} drive {top2_pct}% of {breakdown_title.lower()}.",
+                        "severity": "info",
+                        "suggested_question": (
+                            f"Differentiate records according to their location in {breakdown_column}"
+                            if breakdown_mode == "contains" and breakdown_column
+                            else f"Share of {numeric_cols[0]} by {breakdown_column}"
+                            if numeric_cols and breakdown_column
+                            else None
+                        ),
+                    }
+                )
+
+        # 4. Outlier Detection (IQR) on primary numeric column
+        if numeric_cols and len(df) >= 8:
+            m_col = numeric_cols[0]
+            s = pd.to_numeric(df[m_col], errors="coerce").dropna()
+            if len(s) >= 8:
+                q1, q3 = float(s.quantile(0.25)), float(s.quantile(0.75))
+                iqr = q3 - q1
+                if iqr > 0:
+                    upper = q3 + 1.5 * iqr
+                    outliers = s[s > upper]
+                    if len(outliers) > 0:
+                        auto_insights.append(
+                            {
+                                "title": f"{len(outliers)} High-Value Outlier(s)",
+                                "detail": f"'{m_col}' has {len(outliers)} record(s) above {upper:,.2f} (max {float(s.max()):,.2f}).",
+                                "severity": "warning",
+                                "suggested_question": f"Show records where {m_col} > {int(upper)}",
+                            }
+                        )
+
+        # 5. Data Quality / Duplicates Auto-Insight
+        dup_count = int(df.duplicated().sum())
+        high_null_cols = [c["name"] for c in cols_meta if float(c.get("missing_pct") or 0) >= 10.0]
+        if dup_count > 0 or high_null_cols:
+            parts = []
+            if dup_count > 0:
+                parts.append(f"{dup_count} duplicate row(s)")
+            if high_null_cols:
+                parts.append(f"high missingness in {', '.join(high_null_cols[:3])}")
+            auto_insights.append(
+                {
+                    "title": "Data Hygiene Opportunity",
+                    "detail": f"Detected {' and '.join(parts)}. Use Custom Cleanup Rules in Data Inspector.",
+                    "severity": "warning",
+                    "suggested_question": None,
+                }
+            )
+        elif completeness_pct == 100.0 and len(auto_insights) < 3:
+            auto_insights.append(
+                {
+                    "title": "100% Complete Dataset",
+                    "detail": f"All {total_rows:,} rows across {total_columns} columns have zero missing values.",
+                    "severity": "positive",
+                    "suggested_question": None,
+                }
+            )
 
     return {
         "source_id": source.id,
@@ -171,5 +258,8 @@ def build_source_overview(source) -> dict[str, Any]:
         "chart_rows": chart_rows,
         "chart_caption": chart_caption,
         "breakdown_title": breakdown_title,
+        "breakdown_column": breakdown_column,
+        "breakdown_mode": breakdown_mode,
         "breakdown_items": breakdown_items,
+        "auto_insights": auto_insights[:4],
     }

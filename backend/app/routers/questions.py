@@ -74,6 +74,21 @@ def ask_question(
         )
         ai_assisted = ai_summary is not None
 
+    lineage_info = {
+        "source_name": source.name,
+        "source_type": source.source_type,
+        "target_table": target_table if source.source_type == "postgres" else None,
+        "engine": "PostgreSQL Read-Only" if source.source_type == "postgres" else "Pandas Verified",
+        "rows_scanned": int(source.row_count or 0),
+        "rows_returned": int(outcome.row_count or 0),
+        "filters_applied": getattr(outcome, "applied_filters", []) or [],
+        "prep_rules_applied": [
+            k for k, v in (source.preparation_rules or {}).items()
+            if v
+        ],
+        "execution_ms": outcome.execution_ms,
+    }
+
     record = QuestionHistory(
         source_id=source.id,
         target_table=target_table if source.source_type == "postgres" else None,
@@ -88,6 +103,7 @@ def ask_question(
         row_count=outcome.row_count,
         truncated=outcome.truncated,
         chart_config=outcome.chart_config,
+        lineage=lineage_info,
         ai_assisted=ai_assisted,
         ai_summary=ai_summary,
         execution_ms=outcome.execution_ms,

@@ -5,6 +5,7 @@ import type {
   BackgroundJob,
   BackupArtifact,
   DataSource,
+  DemoDatasetInfo,
   PreparationRules,
   QuestionRecord,
   SavedReport,
@@ -78,6 +79,11 @@ export const api = {
   getMe: () => request<UserProfile | null>("/api/auth/me"),
 
   listSources: () => request<DataSource[]>("/api/sources"),
+  listDemoDatasets: () => request<DemoDatasetInfo[]>("/api/sources/demos/catalog"),
+  loadDemoDataset: (demoKey: string) =>
+    request<{ source: DataSource; job: BackgroundJob }>(`/api/sources/demo/${encodeURIComponent(demoKey)}`, {
+      method: "POST",
+    }),
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
   getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
   exportCleanedSourceUrl: (id: string) => `${API_BASE}/api/sources/${id}/export-cleaned`,
@@ -176,6 +182,13 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ visibility }),
     }),
+  updateReportPin: (reportId: string, is_pinned: boolean) =>
+    request<SavedReport>(`/api/reports/${reportId}/pin`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_pinned }),
+    }),
+  executiveBriefingUrl: () => `${API_BASE}/api/reports/briefing/export`,
   deleteReport: (reportId: string) =>
     request<void>(`/api/reports/${reportId}`, { method: "DELETE" }),
   reportExportUrl: (reportId: string, format: "csv" | "json") =>

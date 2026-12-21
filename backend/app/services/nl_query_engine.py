@@ -101,6 +101,20 @@ def _match_column_mentions(question: str, columns_meta: list[dict[str, Any]]) ->
     return [m[1] for m in matches]
 
 
+def _exact_column_mentions(question: str, columns_meta: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Match only columns explicitly named in the question (avoids 'leads' colliding with 'lead_id')."""
+    q_lower = question.lower()
+    matched: list[dict[str, Any]] = []
+    for col in columns_meta:
+        name_lower = col["name"].lower()
+        variants = _plural_variants(name_lower)
+        if any(re.search(rf"\b{re.escape(v)}\b", q_lower) for v in variants) or (
+            "_" in name_lower and name_lower.replace("_", " ") in q_lower
+        ):
+            matched.append(col)
+    return matched
+
+
 def _extract_limit(question: str, default: int = 10) -> int:
     q_lower = question.lower()
     digit_match = re.search(r"\b(?:top|bottom|first|last|limit)\s+(\d+)\b", q_lower)
@@ -472,7 +486,7 @@ def _extract_filters(
     # 4. Substring / free-text search across high-cardinality or explicitly named text columns
     if not any(f.op in ("eq", "neq", "contains", "any_contains") for f in filters):
         text_cols = [c for c in columns_meta if c["inferred_type"] in ("string", "unsupported")]
-        mentioned_text_cols = [c["name"] for c in _match_column_mentions(question, text_cols)]
+        mentioned_text_cols = [c["name"] for c in _exact_column_mentions(question, text_cols)]
         probe_cols = mentioned_text_cols if mentioned_text_cols else [c["name"] for c in text_cols]
         candidates = _extract_candidate_search_terms(question, col_names_lower)
 
@@ -841,7 +855,7 @@ def _run_dataframe_query(
         search_terms = _extract_candidate_search_terms(question, col_names_lower)
         if search_terms:
             text_cols = [c["name"] for c in columns_meta if c["inferred_type"] in ("string", "unsupported")]
-            mentioned = [c["name"] for c in _match_column_mentions(question, [c for c in columns_meta if c["inferred_type"] in ("string", "unsupported")])]
+            mentioned = [c["name"] for c in _exact_column_mentions(question, [c for c in columns_meta if c["inferred_type"] in ("string", "unsupported")])]
             searched_cols = ", ".join(mentioned or text_cols[:5])
             return QueryOutcome(
                 status="answered",
@@ -884,7 +898,7 @@ def _run_dataframe_query(
     multi_terms = _extract_multi_search_terms(question, col_names_lower)
     if len(multi_terms) >= 2 and not time_grain and not _is_growth_question(question):
         text_cols = [c["name"] for c in columns_meta if c["inferred_type"] in ("string", "unsupported")]
-        mentioned_text = [c["name"] for c in _match_column_mentions(question, [c for c in columns_meta if c["inferred_type"] in ("string", "unsupported")])]
+        mentioned_text = [c["name"] for c in _exact_column_mentions(question, [c for c in columns_meta if c["inferred_type"] in ("string", "unsupported")])]
         probe_cols = mentioned_text or text_cols
         if probe_cols:
             # Verify at least one term actually exists in the dataset

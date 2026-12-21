@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { BookmarkPlus, Code2, Download, Filter, Send, SlidersHorizontal, Sparkles } from "lucide-react";
+import { BookmarkPlus, CheckCircle2, Code2, Download, Filter, Send, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { api } from "../api";
 import type {
   AssistantSuggestionResponse,
   BreakdownItem,
   DataSource,
+  DemoDatasetInfo,
   QuestionRecord,
   SourceOverview,
 } from "../types";
@@ -18,6 +19,7 @@ interface Props {
   onSourceUpdated: () => Promise<void>;
   onReportSaved: () => Promise<void>;
   onGoToSources: () => void;
+  onSelectSource?: (id: string) => void;
 }
 
 const BREAKDOWN_GRADIENTS = [
@@ -127,6 +129,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
   onSourceUpdated,
   onReportSaved,
   onGoToSources,
+  onSelectSource,
 }) => {
   const [question, setQuestion] = useState("");
   const [useAi, setUseAi] = useState(false);
@@ -136,6 +139,10 @@ export const InspectAndAskPanel: React.FC<Props> = ({
   const [suggestions, setSuggestions] = useState<AssistantSuggestionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSql, setShowSql] = useState(false);
+  const [showLineage, setShowLineage] = useState(false);
+  const [activeSlice, setActiveSlice] = useState<{ column: string; value: string; mode: "eq" | "contains" } | null>(null);
+  const [demos, setDemos] = useState<DemoDatasetInfo[]>([]);
+  const [loadingDemo, setLoadingDemo] = useState(false);
 
   const [saveTitle, setSaveTitle] = useState("");
   const [saveDesc, setSaveDesc] = useState("");
@@ -163,7 +170,10 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     setSuggestions(null);
     setError(null);
     setSaveNotice(null);
+    setActiveSlice(null);
+    setShowLineage(false);
     if (!source) {
+      api.listDemoDatasets().then(setDemos).catch(() => {});
       setHistory([]);
       return;
     }
@@ -183,16 +193,50 @@ export const InspectAndAskPanel: React.FC<Props> = ({
       .catch(() => {});
   }, [source?.id]);
 
+  async function handleQuickDemo(key: string) {
+    setLoadingDemo(true);
+    try {
+      const res = await api.loadDemoDataset(key);
+      await onSourceUpdated();
+      onSelectSource?.(res.source.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load demo dataset.");
+    } finally {
+      setLoadingDemo(false);
+    }
+  }
+
   if (!source) {
     return (
-      <div className="glass-card stack" style={{ padding: "2rem", alignItems: "flex-start" }}>
-        <h2 className="card-title" style={{ fontSize: "1.15rem" }}>No Data Source Selected</h2>
+      <div className="glass-card card-aurora-indigo stack" style={{ padding: "2rem", alignItems: "flex-start" }}>
+        <h2 className="card-title" style={{ fontSize: "1.2rem" }}>Welcome to InsightPulse</h2>
         <p className="muted" style={{ margin: 0 }}>
-          Upload a CSV, Excel, or JSON file, or connect a read-only PostgreSQL database to unlock KPIs, BI charts, and natural-language insights.
+          Upload a CSV, Excel, or JSON file, connect read-only PostgreSQL, or try a built-in demo dataset in one click:
         </p>
-        <button type="button" className="btn btn-primary" onClick={onGoToSources}>
-          Add Your First Data Source
-        </button>
+        <div className="row">
+          <button type="button" className="btn btn-primary" onClick={onGoToSources}>
+            Upload File or Connect Postgres
+          </button>
+        </div>
+        {demos.length > 0 && (
+          <div className="grid-2" style={{ width: "100%", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", marginTop: "0.4rem" }}>
+            {demos.map((d) => (
+              <button
+                key={d.key}
+                type="button"
+                className="source-item"
+                style={{ textAlign: "left" }}
+                disabled={loadingDemo}
+                onClick={() => handleQuickDemo(d.key)}
+              >
+                <strong style={{ fontSize: "0.88rem", color: "#a5f3fc" }}>{d.name}</strong>
+                <div className="muted" style={{ fontSize: "0.76rem", marginTop: "0.2rem" }}>
+                  {d.description}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -213,27 +257,49 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     }
   }
 
-  async function handleAsk(e: React.FormEvent) {
-    e.preventDefault();
-    if (!source || !question.trim()) return;
+  async function runQueryText(qText: string) {
+    if (!source || !qText.trim()) return;
     setAsking(true);
     setError(null);
     setSaveNotice(null);
     try {
       const res = await api.askQuestion({
         source_id: source.id,
-        question: question.trim(),
+        question: qText.trim(),
         target_table: source.source_type === "postgres" ? source.selected_table : null,
         use_ai_assistant: useAi,
       });
       setActiveResult(res);
       setHistory((prev) => [res, ...prev]);
-      setSaveTitle(question.trim().slice(0, 80));
+      setSaveTitle(qText.trim().slice(0, 80));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to answer question.");
     } finally {
       setAsking(false);
     }
+  }
+
+  async function handleAsk(e: React.FormEvent) {
+    e.preventDefault();
+    await runQueryText(question);
+  }
+
+  async function handleSliceSelect(value: string, colOverride?: string, modeOverride?: "eq" | "contains") {
+    if (!source) return;
+    if (activeSlice && activeSlice.value === value) {
+      setActiveSlice(null);
+      setActiveResult(null);
+      return;
+    }
+    const targetCol = colOverride || overview?.breakdown_column || source.columns_metadata.find((c) => c.inferred_type === "string")?.name || "address";
+    const targetMode = modeOverride || overview?.breakdown_mode || (/address|location/i.test(targetCol) ? "contains" : "eq");
+    setActiveSlice({ column: targetCol, value, mode: targetMode });
+    const sliceQuestion =
+      targetMode === "contains"
+        ? `Locate all records where ${targetCol} contains "${value}"`
+        : `Show all records where ${targetCol} is "${value}"`;
+    setQuestion(sliceQuestion);
+    await runQueryText(sliceQuestion);
   }
 
   async function handleGetSuggestions() {
@@ -759,15 +825,61 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         </div>
       </section>
 
+      {/* Active Slice & Auto-Insights Radar */}
+      {activeSlice && (
+        <div className="row">
+          <button
+            type="button"
+            className="slice-pill"
+            onClick={() => {
+              setActiveSlice(null);
+              setActiveResult(null);
+            }}
+          >
+            Active Slice: {activeSlice.column} = "{activeSlice.value}" <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {overview?.auto_insights && overview.auto_insights.length > 0 && (
+        <section className="insight-strip" aria-label="Auto-Insights Radar">
+          {overview.auto_insights.map((ins, idx) => (
+            <button
+              key={idx}
+              type="button"
+              className={`insight-card ${ins.severity}`}
+              onClick={() => {
+                if (ins.suggested_question) {
+                  setQuestion(ins.suggested_question);
+                  runQueryText(ins.suggested_question);
+                }
+              }}
+            >
+              <div className="space-between">
+                <strong style={{ fontSize: "0.82rem", color: "#e2e8f0" }}>{ins.title}</strong>
+                {ins.suggested_question && (
+                  <span style={{ fontSize: "0.7rem", color: "#818cf8", fontWeight: 600 }}>Explore →</span>
+                )}
+              </div>
+              <div className="muted" style={{ fontSize: "0.76rem", marginTop: "0.2rem" }}>
+                {ins.detail}
+              </div>
+            </button>
+          ))}
+        </section>
+      )}
+
       {/* Main 2-Column Bento Row: Primary BI Chart + Data Readiness Ring */}
       <section className="bento-main">
-        <div className="glass-card stack">
+        <div className="glass-card card-aurora-indigo stack">
           {displayChart ? (
             <ChartRenderer
               config={displayChart}
               rows={displayChartRows}
               sourceLabel={source.selected_table ? `${source.name} (${source.selected_table})` : source.name}
               badgeLabel={usingQueryChart ? "Query Visual" : "Auto BI Overview"}
+              activeSliceValue={activeSlice?.value ?? null}
+              onSliceSelect={(val) => handleSliceSelect(val)}
             />
           ) : (
             <div className="stack" style={{ padding: "1.5rem 0.5rem" }}>
@@ -784,9 +896,9 @@ export const InspectAndAskPanel: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="glass-card stack">
+        <div className="glass-card card-aurora-teal stack">
           <div className="card-title-row" style={{ marginBottom: 0 }}>
-            <h3 className="card-title">Dataset Readiness</h3>
+            <h3 className="card-title">Dataset Health</h3>
             <span className={`badge badge-${source.status}`}>{source.status}</span>
           </div>
 
@@ -817,6 +929,12 @@ export const InspectAndAskPanel: React.FC<Props> = ({
             </div>
           </div>
 
+          <div className="mini-bars" aria-hidden="true">
+            {[28, 42, 35, 58, 48, 72, 65, 86, 78, 94, 82, 100].map((h, i) => (
+              <div key={i} className="mini-bar" style={{ height: `${h}%` }} />
+            ))}
+          </div>
+
           {source.preparation_notes.length > 0 && (
             <div className="alert alert-info" style={{ fontSize: "0.78rem", padding: "0.55rem 0.75rem" }}>
               <strong>Auto-cleaning applied:</strong> {source.preparation_notes[0]}
@@ -832,18 +950,43 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         <div className="glass-card stack">
           <div className="space-between">
             <h3 className="card-title" style={{ margin: 0 }}>{tableTitle}</h3>
-            {tableRows.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() =>
-                  exportCsvRows(tableCols, tableRows, `${source.name.replace(/\s+/g, "_")}_results.csv`)
-                }
-              >
-                <Download size={13} /> CSV
-              </button>
-            )}
+            <div className="row" style={{ gap: "0.4rem" }}>
+              {activeResult?.lineage && (
+                <button
+                  type="button"
+                  className="badge badge-ready"
+                  style={{ cursor: "pointer" }}
+                  onClick={() => setShowLineage((v) => !v)}
+                  title="Inspect verified data lineage"
+                >
+                  <CheckCircle2 size={12} /> Verified · {activeResult.lineage.rows_scanned.toLocaleString()} rows
+                </button>
+              )}
+              {tableRows.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    exportCsvRows(tableCols, tableRows, `${source.name.replace(/\s+/g, "_")}_results.csv`)
+                  }
+                >
+                  <Download size={13} /> CSV
+                </button>
+              )}
+            </div>
           </div>
+
+          {showLineage && activeResult?.lineage && (
+            <div className="alert alert-info" style={{ fontSize: "0.78rem", padding: "0.55rem 0.75rem" }}>
+              <strong>Data Lineage ("Show Your Math"):</strong> Engine: <code>{activeResult.lineage.engine}</code> ·
+              Source: <strong>{activeResult.lineage.source_name}</strong> · Scanned:{" "}
+              {activeResult.lineage.rows_scanned.toLocaleString()} → Returned:{" "}
+              {activeResult.lineage.rows_returned.toLocaleString()} · Filters:{" "}
+              {activeResult.lineage.filters_applied.length ? activeResult.lineage.filters_applied.join(", ") : "None"} ·
+              Prep Rules:{" "}
+              {activeResult.lineage.prep_rules_applied.length ? activeResult.lineage.prep_rules_applied.join(", ") : "Auto-clean only"}
+            </div>
+          )}
 
           {activeResult?.summary && (
             <div className="alert alert-info" style={{ fontSize: "0.82rem", padding: "0.55rem 0.75rem" }}>
@@ -911,12 +1054,25 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         <div className="glass-card stack">
           <div className="card-title-row" style={{ marginBottom: 0 }}>
             <h3 className="card-title">{breakdownTitle}</h3>
+            <span className="muted" style={{ fontSize: "0.72rem" }}>Click row to slice</span>
           </div>
 
           {breakdownItems.length > 0 ? (
             <div className="breakdown-list">
               {breakdownItems.map((item, idx) => (
-                <div key={item.label} className="breakdown-item">
+                <div
+                  key={item.label}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => handleSliceSelect(item.label)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleSliceSelect(item.label);
+                    }
+                  }}
+                  className={`breakdown-item clickable ${activeSlice?.value === item.label ? "active" : ""}`}
+                >
                   <div className="breakdown-meta">
                     <span style={{ color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "65%" }}>
                       {item.label}
@@ -945,7 +1101,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         </div>
 
         {/* Column 3: Ask & Query Assistant */}
-        <div className="glass-card stack">
+        <div className="glass-card card-aurora-violet stack">
           <div className="space-between">
             <h3 className="card-title" style={{ margin: 0 }}>Ask & Query Assistant</h3>
             <div className="row" style={{ gap: "0.35rem" }}>

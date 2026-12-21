@@ -17,6 +17,7 @@ from app.schemas import (
     SourceOverviewOut,
     UploadResponse,
 )
+from app.services.demo_datasets import DEMO_CATALOG, generate_demo_csv
 from app.services.overview_builder import build_source_overview
 from app.security import (
     decrypt_secret,
@@ -146,6 +147,61 @@ def update_preparation_rules(
     db.commit()
     db.refresh(source)
     return source
+
+
+@router.get("/demos/catalog")
+def list_demo_datasets():
+    return [{"key": k, **v} for k, v in DEMO_CATALOG.items()]
+
+
+@router.post("/demo/{demo_key}", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)
+def load_demo_dataset(
+    demo_key: str,
+    background_tasks: BackgroundTasks,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    if demo_key not in DEMO_CATALOG:
+        raise HTTPException(status_code=404, detail=f"Demo dataset '{demo_key}' not found.")
+
+    settings = get_settings()
+    meta = DEMO_CATALOG[demo_key]
+    csv_bytes = generate_demo_csv(demo_key)
+    safe_name = sanitize_filename(meta["filename"])
+    target_path = resolve_safe_upload_path(settings.storage_path, safe_name)
+    target_path.write_bytes(csv_bytes)
+
+    expires_at = _utcnow() + timedelta(days=settings.file_retention_days)
+    source = DataSource(
+        owner_id=user.id if user else None,
+        name=meta["name"],
+        source_type="csv",
+        status="pending",
+        original_filename=safe_name,
+        file_path=str(target_path),
+        file_size_bytes=len(csv_bytes),
+        expires_at=expires_at,
+    )
+    db.add(source)
+    db.flush()
+
+    job = BackgroundJob(
+        job_type="ingest_file",
+        source_id=source.id,
+        status="queued",
+        max_attempts=3,
+        progress_pct=0,
+        status_message=f"Queued demo dataset '{meta['name']}' for profiling.",
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(source)
+    db.refresh(job)
+
+    dispatch_job(job, db, background_tasks=background_tasks)
+    db.refresh(source)
+    db.refresh(job)
+    return UploadResponse(source=source, job=job)
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

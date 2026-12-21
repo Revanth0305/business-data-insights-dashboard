@@ -6,6 +6,7 @@ import {
   Database,
   FileSearch,
   FileText,
+  LayoutGrid,
   LogIn,
   LogOut,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
 import { api, getStoredToken, setStoredToken } from "./api";
 import { AuthModal } from "./components/AuthModal";
 import { DataSourcesPanel } from "./components/DataSourcesPanel";
+import { ExecutiveBoardPanel } from "./components/ExecutiveBoardPanel";
 import { InspectAndAskPanel } from "./components/InspectAndAskPanel";
 import { JobsPanel } from "./components/JobsPanel";
 import { ReportsPanel } from "./components/ReportsPanel";
@@ -28,7 +30,7 @@ import type {
   UserProfile,
 } from "./types";
 
-type NavSection = "dashboard" | "sources" | "inspector" | "reports" | "jobs";
+type NavSection = "dashboard" | "board" | "sources" | "inspector" | "reports" | "jobs";
 
 export const App: React.FC = () => {
   const [section, setSection] = useState<NavSection>("dashboard");
@@ -123,6 +125,9 @@ export const App: React.FC = () => {
   }, [jobs, sources, loadJobs, loadSources]);
 
   const activeJobCount = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const pinnedCount = reports.filter((r) => r.is_pinned).length;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const filteredSources = sources.filter((s) =>
     s.name.toLowerCase().includes(sourceFilter.trim().toLowerCase())
   );
@@ -186,6 +191,14 @@ export const App: React.FC = () => {
             onClick={() => setSection("dashboard")}
           >
             <span className="nav-item-left"><BarChart3 size={16} /> Dashboard & Ask</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${section === "board" ? "active" : ""}`}
+            onClick={() => setSection("board")}
+          >
+            <span className="nav-item-left"><LayoutGrid size={16} /> Executive Board</span>
+            <span className="nav-count">{pinnedCount}</span>
           </button>
           <button
             type="button"
@@ -285,7 +298,11 @@ export const App: React.FC = () => {
         <header className="topbar">
           <div>
             <h1 className="topbar-title">
-              {section === "dashboard" && (selectedSource ? `Insights · ${selectedSource.name}` : "Business Data Insights")}
+              {section === "dashboard" &&
+                (selectedSource
+                  ? `${greeting}${currentUser ? `, ${currentUser.full_name.split(" ")[0]}` : ""} · ${selectedSource.name}`
+                  : `${greeting} · Business Data Insights`)}
+              {section === "board" && "Pinned Executive Board"}
               {section === "sources" && "Data Sources & Connections"}
               {section === "inspector" && (selectedSource ? `Inspector · ${selectedSource.name}` : "Dataset Inspector")}
               {section === "reports" && "Saved Reports & Exports"}
@@ -347,6 +364,18 @@ export const App: React.FC = () => {
             onSourceUpdated={loadSources}
             onReportSaved={loadReports}
             onGoToSources={() => setSection("sources")}
+            onSelectSource={(id) => {
+              setSelectedSourceId(id);
+              setSection("dashboard");
+            }}
+          />
+        )}
+
+        {section === "board" && (
+          <ExecutiveBoardPanel
+            reports={reports}
+            onReportsChanged={loadReports}
+            onGoToReports={() => setSection("reports")}
           />
         )}
 

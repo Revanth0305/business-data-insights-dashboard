@@ -86,7 +86,7 @@ describe("Business Data Insights Dashboard UI", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText(/Insights · Karnataka Leads/i)).toBeInTheDocument();
+      expect(screen.getByText(/Good .* · Karnataka Leads/i)).toBeInTheDocument();
     });
     expect(screen.getByText("493")).toBeInTheDocument();
     expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(1);
@@ -96,6 +96,12 @@ describe("Business Data Insights Dashboard UI", () => {
     fireEvent.click(screen.getByRole("button", { name: /Saved Reports/i }));
     await waitFor(() => {
       expect(screen.getByText("Saved Reports & Exports")).toBeInTheDocument();
+    });
+
+    // Switch to Executive Board
+    fireEvent.click(screen.getByRole("button", { name: /Executive Board/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Pinned Executive Board")).toBeInTheDocument();
     });
 
     // Switch to Background Jobs

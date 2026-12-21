@@ -93,6 +93,7 @@ class QuestionHistory(Base):
     row_count: Mapped[int] = mapped_column(Integer, default=0)
     truncated: Mapped[bool] = mapped_column(Boolean, default=False)
     chart_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    lineage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ai_assisted: Mapped[bool] = mapped_column(Boolean, default=False)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     execution_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -110,6 +111,7 @@ class SavedReport(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     owner_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     visibility: Mapped[str] = mapped_column(String(32), default="private")  # private | shared
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("data_sources.id", ondelete="SET NULL"), nullable=True)

@@ -262,3 +262,63 @@ def test_multi_location_differentiation_and_overview(client):
     assert ov_data["completeness_pct"] == 100.0
     assert ov_data["primary_chart"] is not None
     assert len(ov_data["breakdown_items"]) >= 3
+
+
+def test_demo_catalog_auto_insights_lineage_and_briefing(client) -> None:
+    # 1. Demo catalog lists 3 curated datasets
+    catalog_resp = client.get("/api/sources/demos/catalog")
+    assert catalog_resp.status_code == 200
+    catalog = catalog_resp.json()
+    keys = {item["key"] for item in catalog}
+    assert {"karnataka_leads", "saas_revenue", "ecommerce_orders"}.issubset(keys)
+
+    # 2. 1-click load demo dataset (background task completes within TestClient request)
+    load_resp = client.post("/api/sources/demo/karnataka_leads")
+    assert load_resp.status_code == 201
+    demo_id = load_resp.json()["source"]["id"]
+    src_resp = client.get(f"/api/sources/{demo_id}")
+    assert src_resp.status_code == 200
+    assert src_resp.json()["status"] == "ready"
+    assert src_resp.json()["row_count"] == 120
+
+    # 3. Overview returns deterministic auto_insights + cross-filter breakdown metadata
+    ov_resp = client.get(f"/api/sources/{demo_id}/overview")
+    assert ov_resp.status_code == 200
+    ov = ov_resp.json()
+    assert ov["breakdown_column"] is not None
+    assert ov["breakdown_mode"] in ("eq", "contains")
+    assert isinstance(ov["auto_insights"], list)
+    assert len(ov["auto_insights"]) >= 1
+
+    # 4. Ask a question -> verifiable Show Your Math lineage badge is populated
+    ask_resp = client.post(
+        "/api/questions/ask",
+        json={"source_id": demo_id, "question": "locate all Bangalore leads"},
+    )
+    assert ask_resp.status_code == 200
+    q = ask_resp.json()
+    assert q["lineage"] is not None
+    assert q["lineage"]["rows_scanned"] == 120
+    assert q["lineage"]["rows_returned"] >= 1
+    assert q["lineage"]["engine"]
+
+    # 5. Save report, pin to Executive Board, and export HTML briefing
+    save_resp = client.post(
+        "/api/reports",
+        json={"question_id": q["id"], "title": "Bangalore Leads Q4 Check"},
+    )
+    assert save_resp.status_code == 201
+    report_id = save_resp.json()["id"]
+    assert save_resp.json()["is_pinned"] is False
+
+    pin_resp = client.patch(
+        f"/api/reports/{report_id}/pin",
+        json={"is_pinned": True},
+    )
+    assert pin_resp.status_code == 200
+    assert pin_resp.json()["is_pinned"] is True
+
+    briefing_resp = client.get("/api/reports/briefing/export")
+    assert briefing_resp.status_code == 200
+    assert "text/html" in briefing_resp.headers.get("content-type", "")
+    assert "Bangalore Leads Q4 Check" in briefing_resp.text

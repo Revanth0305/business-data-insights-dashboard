@@ -51,6 +51,15 @@ def init_db() -> None:
         if "visibility" not in rep_cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE saved_reports ADD COLUMN visibility VARCHAR(32) DEFAULT 'private'"))
+        if "is_pinned" not in rep_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE saved_reports ADD COLUMN is_pinned BOOLEAN DEFAULT 0"))
+    if "question_history" in inspector.get_table_names():
+        q_cols = {col["name"] for col in inspector.get_columns("question_history")}
+        if "lineage" not in q_cols:
+            col_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE question_history ADD COLUMN lineage {col_type}"))
 
 
 def get_db() -> Generator[Session, None, None]:
