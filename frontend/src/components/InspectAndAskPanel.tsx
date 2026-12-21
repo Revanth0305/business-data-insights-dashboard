@@ -262,25 +262,102 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     URL.revokeObjectURL(url);
   }
 
+  async function handleToggleAllowedTable(fullName: string) {
+    if (!source) return;
+    setError(null);
+    const current = source.pg_allowed_tables || [];
+    const next = current.includes(fullName)
+      ? current.filter((t) => t !== fullName)
+      : [...current, fullName];
+    try {
+      await api.updatePostgresAccess(source.id, {
+        allowed_schemas: source.pg_allowed_schemas,
+        allowed_tables: next,
+        selected_table: source.selected_table && next.includes(source.selected_table) ? source.selected_table : next[0] || null,
+      });
+      await onSourceUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update allowed tables.");
+    }
+  }
+
   // Dedicated Inspector View
   if (mode === "inspector") {
+    const rels = source.pg_relationships || [];
     return (
       <div className="stack">
         {source.source_type === "postgres" && source.pg_available_tables.length > 0 && (
-          <div className="glass-card field" style={{ maxWidth: 460 }}>
-            <label htmlFor="pg-table-select">Active PostgreSQL Table (Read-Only)</label>
-            <select
-              id="pg-table-select"
-              value={source.selected_table || ""}
-              onChange={(e) => handleTableChange(e.target.value)}
-            >
-              <option value="" disabled>Choose a table...</option>
-              {source.pg_available_tables.map((t) => (
-                <option key={t.full_name} value={t.full_name}>
-                  {t.full_name} ({t.table_type})
-                </option>
-              ))}
-            </select>
+          <div className="glass-card stack">
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="pg-table-select">Active PostgreSQL Table (Read-Only)</label>
+                <select
+                  id="pg-table-select"
+                  value={source.selected_table || ""}
+                  onChange={(e) => handleTableChange(e.target.value)}
+                >
+                  <option value="" disabled>Choose a table...</option>
+                  {source.pg_available_tables.map((t) => (
+                    <option key={t.full_name} value={t.full_name}>
+                      {t.full_name} ({t.table_type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="stack" style={{ gap: "0.35rem" }}>
+                <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--text-secondary)" }}>
+                  Allowed Tables ({source.pg_allowed_tables.length} enabled for queries & joins)
+                </span>
+                <div className="row" style={{ maxHeight: 110, overflowY: "auto" }}>
+                  {source.pg_available_tables.map((t) => {
+                    const checked = source.pg_allowed_tables.includes(t.full_name);
+                    return (
+                      <label
+                        key={t.full_name}
+                        className="chip"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "0.35rem",
+                          opacity: checked ? 1 : 0.65,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleAllowedTable(t.full_name)}
+                        />
+                        {t.full_name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {rels.length > 0 && (
+              <div className="stack" style={{ gap: "0.4rem" }}>
+                <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "var(--text-secondary)" }}>
+                  Discovered Foreign-Key Relationships (Auto-Join Enabled)
+                </span>
+                <div className="row">
+                  {rels.map((r, idx) => {
+                    const bothAllowed =
+                      source.pg_allowed_tables.includes(r.from_table) &&
+                      source.pg_allowed_tables.includes(r.to_table);
+                    return (
+                      <span
+                        key={idx}
+                        className={`badge ${bothAllowed ? "badge-ready" : "badge-queued"}`}
+                      >
+                        {r.from_table}.{r.from_column} → {r.to_table}.{r.to_column}
+                        {bothAllowed ? " (Join Ready)" : " (Enable both tables)"}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

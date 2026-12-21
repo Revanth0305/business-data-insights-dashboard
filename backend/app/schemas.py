@@ -22,6 +22,14 @@ class AvailableTableInfo(BaseModel):
     table_type: str = "BASE TABLE"
 
 
+class TableRelationship(BaseModel):
+    from_table: str
+    from_column: str
+    to_table: str
+    to_column: str
+    constraint_name: str | None = None
+
+
 class DataSourceOut(BaseModel):
     id: str
     name: str
@@ -38,6 +46,7 @@ class DataSourceOut(BaseModel):
     pg_allowed_schemas: list[str] = Field(default_factory=list)
     pg_allowed_tables: list[str] = Field(default_factory=list)
     pg_available_tables: list[AvailableTableInfo] = Field(default_factory=list)
+    pg_relationships: list[TableRelationship] = Field(default_factory=list)
     selected_table: str | None = None
     row_count: int | None = None
     column_count: int | None = None

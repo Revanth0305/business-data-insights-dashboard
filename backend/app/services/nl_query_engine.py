@@ -9,7 +9,11 @@ import pandas as pd
 from app.services.ai_assistant import generate_postgres_sql_with_llm
 from app.services.chart_builder import build_chart_config
 from app.services.file_ingestion import dataframe_to_json_rows, load_dataframe_from_file
-from app.services.postgres_connector import PostgresConnectionError, execute_readonly_sql
+from app.services.postgres_connector import (
+    PostgresConnectionError,
+    execute_readonly_sql,
+    inspect_postgres_table_columns,
+)
 from app.services.sql_validator import SQLValidationError, validate_select_sql
 
 
@@ -675,17 +679,28 @@ def _apply_df_filters(df: pd.DataFrame, filters: list[FilterCondition]) -> pd.Da
     return work
 
 
-def _filters_to_pg_where(filters: list[FilterCondition], extra_clauses: list[str] | None = None) -> str:
+def _filters_to_pg_where(
+    filters: list[FilterCondition],
+    extra_clauses: list[str] | None = None,
+    col_prefix_map: dict[str, str] | None = None,
+) -> str:
     clauses = list(extra_clauses or [])
+    prefix_map = col_prefix_map or {}
+
+    def _qcol(name: str) -> str:
+        pref = prefix_map.get(name, "")
+        q = _quote_pg_col(name)
+        return f"{pref}.{q}" if pref else q
+
     for f in filters:
         if f.op == "any_contains":
             cols = [c for c in f.column.split("|") if c]
             if cols:
                 like_lit = _sql_literal(f"%{f.value}%")
-                or_parts = [f"LOWER(COALESCE({_quote_pg_col(c)}::text, '')) LIKE LOWER({like_lit})" for c in cols]
+                or_parts = [f"LOWER(COALESCE({_qcol(c)}::text, '')) LIKE LOWER({like_lit})" for c in cols]
                 clauses.append("(" + " OR ".join(or_parts) + ")")
             continue
-        c_q = _quote_pg_col(f.column)
+        c_q = _qcol(f.column)
         if f.op == "eq":
             clauses.append(f"LOWER(TRIM({c_q}::text)) = LOWER({_sql_literal(f.value)})")
         elif f.op == "neq":
@@ -1294,19 +1309,96 @@ def _run_postgres_query(
     max_rows: int,
     query_timeout_ms: int,
     use_ai_assistant: bool = False,
+    relationships: list[dict[str, Any]] | None = None,
 ) -> QueryOutcome:
-    missing_reason = _check_unanswerable_topic(question, columns_meta)
+    # Check if an allowed FK-related table provides columns mentioned in the question
+    effective_cols_meta = [{**c, "_alias": "t0", "_table": table_name} for c in columns_meta]
+    base_col_names = {c["name"] for c in columns_meta}
+    joined_rel: dict[str, str] | None = None
+
+    if relationships:
+        candidate_links: list[dict[str, str]] = []
+        for rel in relationships:
+            if rel.get("from_table") == table_name and rel.get("to_table") in allowed_tables:
+                candidate_links.append(
+                    {
+                        "join_table": rel["to_table"],
+                        "left_col": rel["from_column"],
+                        "right_col": rel["to_column"],
+                    }
+                )
+            elif rel.get("to_table") == table_name and rel.get("from_table") in allowed_tables:
+                candidate_links.append(
+                    {
+                        "join_table": rel["from_table"],
+                        "left_col": rel["to_column"],
+                        "right_col": rel["from_column"],
+                    }
+                )
+
+        q_low = question.lower()
+        for link in candidate_links:
+            rel_cols = inspect_postgres_table_columns(
+                host=pg_conn_params["host"],
+                port=pg_conn_params["port"],
+                database=pg_conn_params["database"],
+                username=pg_conn_params["username"],
+                password=pg_conn_params["password"],
+                sslmode=pg_conn_params.get("sslmode", "prefer"),
+                full_table_name=link["join_table"],
+            )
+            rel_only_cols = [c for c in rel_cols if c["name"] not in base_col_names]
+            rel_matches = _match_column_mentions(question, rel_only_cols)
+            rel_table_bare = link["join_table"].split(".")[-1].lower()
+            if rel_matches or (rel_table_bare in q_low and rel_only_cols):
+                joined_rel = link
+                for rc in rel_only_cols:
+                    effective_cols_meta.append({**rc, "_alias": "t1", "_table": link["join_table"]})
+                break
+
+    missing_reason = _check_unanswerable_topic(question, effective_cols_meta)
     if missing_reason:
         return QueryOutcome(status="insufficient_data", summary=missing_reason)
 
-    filters = _extract_filters(question, columns_meta, df=None)
+    filters = _extract_filters(question, effective_cols_meta, df=None)
     filter_labels = [f.label for f in filters]
-    filtered_cols = {f.column for f in filters if f.op in ("eq", "neq")}
+    filtered_cols = {f.column for f in filters if f.op in ("eq", "neq", "contains")}
     filter_note = f" (Filtered: {', '.join(filter_labels)})" if filter_labels else ""
 
-    metrics, dim, date_col, clarification = _select_metrics_and_dimension(question, columns_meta, filtered_cols)
+    metrics, dim, date_col, clarification = _select_metrics_and_dimension(question, effective_cols_meta, filtered_cols)
     if clarification:
         return QueryOutcome(status="clarification_needed", clarification_prompt=clarification)
+
+    # Activate JOIN clause only when at least one selected field/filter comes from t1
+    uses_join = False
+    if joined_rel is not None:
+        selected_names = (
+            [m["name"] for m in metrics]
+            + ([dim["name"]] if dim else [])
+            + ([date_col["name"]] if date_col else [])
+            + [f.column for f in filters]
+        )
+        t1_names = {c["name"] for c in effective_cols_meta if c.get("_alias") == "t1"}
+        uses_join = any(name in t1_names for name in selected_names)
+
+    col_prefix_map: dict[str, str] = {}
+    if uses_join and joined_rel is not None:
+        for c in effective_cols_meta:
+            col_prefix_map[c["name"]] = c.get("_alias", "t0")
+        from_clause = (
+            f"{_quote_pg_table(table_name)} AS t0 "
+            f"INNER JOIN {_quote_pg_table(joined_rel['join_table'])} AS t1 "
+            f"ON t0.{_quote_pg_col(joined_rel['left_col'])} = t1.{_quote_pg_col(joined_rel['right_col'])}"
+        )
+        join_note = f" Joined with '{joined_rel['join_table']}' on {joined_rel['left_col']} = {joined_rel['right_col']}."
+    else:
+        from_clause = _quote_pg_table(table_name)
+        join_note = ""
+
+    def _qref(col_name: str) -> str:
+        pref = col_prefix_map.get(col_name, "")
+        q = _quote_pg_col(col_name)
+        return f"{pref}.{q}" if pref else q
 
     metric = metrics[0] if metrics else None
     q_lower = question.lower()
@@ -1315,17 +1407,47 @@ def _run_postgres_query(
         agg_op = "avg"  # standard portable aggregate in PostgreSQL
     time_grain = _detect_time_grain(question)
     past_days = _detect_past_window_days(question)
-    numeric_cols = [c["name"] for c in columns_meta if c["inferred_type"] in ("integer", "float")]
-    dim_cols = [c["name"] for c in columns_meta if c["inferred_type"] in ("string", "boolean")]
+    numeric_cols = [c["name"] for c in effective_cols_meta if c["inferred_type"] in ("integer", "float")]
+    dim_cols = [c["name"] for c in effective_cols_meta if c["inferred_type"] in ("string", "boolean")]
 
-    table_ident = _quote_pg_table(table_name)
     generated_sql: str | None = None
     explanation: str = ""
     preferred_chart: str | None = None
     x_col: str | None = None
     y_cols: list[str] | None = None
 
-    if _is_growth_question(question):
+    # 0A. Multi-location / multi-keyword comparison on PostgreSQL text columns
+    col_names_lower = {c["name"].lower() for c in effective_cols_meta}
+    multi_terms = _extract_multi_search_terms(question, col_names_lower)
+    if len(multi_terms) >= 2 and not time_grain and not _is_growth_question(question):
+        text_cols = [c["name"] for c in effective_cols_meta if c["inferred_type"] in ("string", "unsupported")]
+        mentioned_text = [
+            c["name"]
+            for c in _match_column_mentions(
+                question, [c for c in effective_cols_meta if c["inferred_type"] in ("string", "unsupported")]
+            )
+        ]
+        probe_cols = mentioned_text or text_cols[:3]
+        if probe_cols:
+            branches: list[str] = []
+            for term in multi_terms[:10]:
+                like_lit = _sql_literal(f"%{term}%")
+                or_cond = " OR ".join(
+                    f"LOWER(COALESCE({_qref(cname)}::text, '')) LIKE LOWER({like_lit})" for cname in probe_cols
+                )
+                branches.append(
+                    f"SELECT {_sql_literal(term)} AS location, COUNT(*) AS record_count FROM {from_clause} WHERE ({or_cond})"
+                )
+            union_sql = " UNION ALL ".join(branches)
+            generated_sql = f"SELECT location, record_count FROM ({union_sql}) AS _loc_counts ORDER BY record_count DESC"
+            explanation = f"Counted matching rows in '{table_name}' across {', '.join(probe_cols)} for {len(branches)} named location(s).{join_note}"
+            preferred_chart = "bar"
+            x_col = "location"
+            y_cols = ["record_count"]
+
+    if generated_sql is not None:
+        pass
+    elif _is_growth_question(question):
         if not date_col or not dim or not metric:
             if not dim and len(dim_cols) > 1:
                 return QueryOutcome(
@@ -1341,15 +1463,15 @@ def _run_postgres_query(
                 status="insufficient_data",
                 summary="Measuring an increase over time requires a date column, a category column, and a numeric metric.",
             )
-        d_q = _quote_pg_col(date_col["name"])
-        c_q = _quote_pg_col(dim["name"])
-        m_q = _quote_pg_col(metric["name"])
-        where_sql = _filters_to_pg_where(filters, [f"{d_q} IS NOT NULL", f"{c_q} IS NOT NULL"])
+        d_q = _qref(date_col["name"])
+        c_q = _qref(dim["name"])
+        m_q = _qref(metric["name"])
+        where_sql = _filters_to_pg_where(filters, [f"{d_q} IS NOT NULL", f"{c_q} IS NOT NULL"], col_prefix_map)
         order_dir = "ASC" if ("drop" in q_lower or "decrease" in q_lower) else "DESC"
         generated_sql = (
             f"WITH monthly AS (\n"
             f"  SELECT {c_q} AS category, DATE_TRUNC('month', {d_q})::date AS month_period, SUM({m_q}) AS metric_total\n"
-            f"  FROM {table_ident}\n"
+            f"  FROM {from_clause}\n"
             f"  {where_sql}\n"
             f"  GROUP BY 1, 2\n"
             f"), latest_periods AS (\n"
@@ -1363,7 +1485,7 @@ def _run_postgres_query(
             f"SELECT category, previous_period, latest_period, (latest_period - previous_period) AS increase\n"
             f"FROM pivoted ORDER BY increase {order_dir} LIMIT 50"
         )
-        explanation = f"Compared the two most recent months of '{metric['name']}' across '{dim['name']}'.{filter_note}"
+        explanation = f"Compared the two most recent months of '{metric['name']}' across '{dim['name']}'.{filter_note}{join_note}"
         preferred_chart = "bar"
         x_col = "category"
         y_cols = ["increase"]
@@ -1382,35 +1504,35 @@ def _run_postgres_query(
                 )
             agg_op = "count"
 
-        d_q = _quote_pg_col(date_col["name"])
+        d_q = _qref(date_col["name"])
         extra_w = [f"{d_q} IS NOT NULL"]
         if past_days is not None:
-            extra_w.append(f"{d_q} >= (SELECT MAX({d_q}) - INTERVAL '{int(past_days)} days' FROM {table_ident})")
-        where_sql = _filters_to_pg_where(filters, extra_w)
+            extra_w.append(f"{d_q} >= (SELECT MAX({d_q}) - INTERVAL '{int(past_days)} days' FROM {from_clause})")
+        where_sql = _filters_to_pg_where(filters, extra_w, col_prefix_map)
 
         if agg_op == "count" or metric is None:
             y_alias = "record_count"
             agg_expr = "COUNT(*)"
         else:
-            m_q = _quote_pg_col(metric["name"])
+            m_q = _qref(metric["name"])
             sql_fn = {"sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}[agg_op]
             y_alias = f"{agg_op}_{metric['name']}"
             agg_expr = f"ROUND({sql_fn}({m_q})::numeric, 2)"
 
         generated_sql = (
             f"SELECT TO_CHAR(DATE_TRUNC('{time_grain}', {d_q}), 'YYYY-MM-DD') AS period, {agg_expr} AS {_quote_pg_col(y_alias)}\n"
-            f"FROM {table_ident}\n"
+            f"FROM {from_clause}\n"
             f"{where_sql}\n"
             f"GROUP BY DATE_TRUNC('{time_grain}', {d_q})\n"
             f"ORDER BY DATE_TRUNC('{time_grain}', {d_q}) ASC\n"
             f"LIMIT {min(500, max_rows)}"
         )
-        explanation = f"Aggregated {agg_expr} grouped by {time_grain} using '{date_col['name']}'.{filter_note}"
+        explanation = f"Aggregated {agg_expr} grouped by {time_grain} using '{date_col['name']}'.{filter_note}{join_note}"
         preferred_chart = "line"
         x_col = "period"
         y_cols = [y_alias]
 
-    elif _is_ranking_question(question) or _is_share_question(question) or (re.search(r"\b(?:by|per|each|across|compare)\b", q_lower) and dim is not None):
+    elif _is_ranking_question(question) or _is_share_question(question) or (re.search(r"\b(?:by|per|each|across|compare)\b", q_lower) and dim is not None and not _is_record_list_question(question)):
         if dim is None:
             if len(dim_cols) > 1:
                 return QueryOutcome(
@@ -1426,16 +1548,16 @@ def _run_postgres_query(
                 )
             agg_op = "count"
 
-        c_q = _quote_pg_col(dim["name"])
+        c_q = _qref(dim["name"])
         limit_n = _extract_limit(question, default=10 if _is_ranking_question(question) else min(25, max_rows))
         order_dir = "ASC" if any(w in q_lower for w in ("bottom", "lowest", "worst", "least")) else "DESC"
-        where_sql = _filters_to_pg_where(filters)
+        where_sql = _filters_to_pg_where(filters, None, col_prefix_map)
 
         if agg_op == "count" or not metrics:
             y_alias = "record_count"
             agg_expr = "COUNT(*)"
         else:
-            m_q = _quote_pg_col(metrics[0]["name"])
+            m_q = _qref(metrics[0]["name"])
             sql_fn = {"sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}[agg_op]
             y_alias = f"{agg_op}_{metrics[0]['name']}"
             agg_expr = f"ROUND({sql_fn}({m_q})::numeric, 2)"
@@ -1444,7 +1566,7 @@ def _run_postgres_query(
             generated_sql = (
                 f"WITH grouped AS (\n"
                 f"  SELECT COALESCE({c_q}::text, '(Missing)') AS {_quote_pg_col(dim['name'])}, {agg_expr} AS {_quote_pg_col(y_alias)}\n"
-                f"  FROM {table_ident}\n"
+                f"  FROM {from_clause}\n"
                 f"  {where_sql}\n"
                 f"  GROUP BY 1\n"
                 f")\n"
@@ -1457,7 +1579,7 @@ def _run_postgres_query(
         else:
             generated_sql = (
                 f"SELECT COALESCE({c_q}::text, '(Missing)') AS {_quote_pg_col(dim['name'])}, {agg_expr} AS {_quote_pg_col(y_alias)}\n"
-                f"FROM {table_ident}\n"
+                f"FROM {from_clause}\n"
                 f"{where_sql}\n"
                 f"GROUP BY 1\n"
                 f"ORDER BY 2 {order_dir}\n"
@@ -1466,41 +1588,43 @@ def _run_postgres_query(
             preferred_chart = "bar"
             y_cols = [y_alias]
 
-        explanation = f"Grouped '{table_name}' by '{dim['name']}', calculated {agg_expr}, and returned {limit_n} row(s).{filter_note}"
+        explanation = f"Grouped '{table_name}' by '{dim['name']}', calculated {agg_expr}, and returned {limit_n} row(s).{filter_note}{join_note}"
         x_col = dim["name"]
 
     elif _is_record_list_question(question):
-        limit_n = _extract_limit(question, default=25)
-        where_sql = _filters_to_pg_where(filters)
-        generated_sql = f"SELECT * FROM {table_ident} {where_sql} LIMIT {min(limit_n, max_rows)}"
-        explanation = f"Listed up to {limit_n} matching rows from '{table_name}'.{filter_note}"
+        default_limit = max_rows if re.search(r"\ball\b", q_lower) else 25
+        limit_n = _extract_limit(question, default=default_limit)
+        where_sql = _filters_to_pg_where(filters, None, col_prefix_map)
+        select_prefix = "t0.*" if uses_join else "*"
+        generated_sql = f"SELECT {select_prefix} FROM {from_clause} {where_sql} LIMIT {min(limit_n, max_rows)}".strip()
+        explanation = f"Listed up to {limit_n} matching rows from '{table_name}'.{filter_note}{join_note}"
 
     elif any(k in q_lower for k in ("total", "sum", "average", "avg", "mean", "how many", "count", "min", "max", "summary", "overview")) or (filters and metric is not None):
-        where_sql = _filters_to_pg_where(filters)
+        where_sql = _filters_to_pg_where(filters, None, col_prefix_map)
         if agg_op == "count" or metric is None:
-            generated_sql = f"SELECT COUNT(*) AS total_rows FROM {table_ident} {where_sql}".strip()
-            explanation = f"Counted matching rows in '{table_name}'.{filter_note}"
+            generated_sql = f"SELECT COUNT(*) AS total_rows FROM {from_clause} {where_sql}".strip()
+            explanation = f"Counted matching rows in '{table_name}'.{filter_note}{join_note}"
         else:
-            m_q = _quote_pg_col(metric["name"])
+            m_q = _qref(metric["name"])
             sql_fn = {"sum": "SUM", "avg": "AVG", "min": "MIN", "max": "MAX"}[agg_op]
             y_alias = f"{agg_op}_{metric['name']}"
-            generated_sql = f"SELECT ROUND({sql_fn}({m_q})::numeric, 2) AS {_quote_pg_col(y_alias)} FROM {table_ident} {where_sql}".strip()
-            explanation = f"Calculated {sql_fn} of '{metric['name']}' in '{table_name}'.{filter_note}"
+            generated_sql = f"SELECT ROUND({sql_fn}({m_q})::numeric, 2) AS {_quote_pg_col(y_alias)} FROM {from_clause} {where_sql}".strip()
+            explanation = f"Calculated {sql_fn} of '{metric['name']}' in '{table_name}'.{filter_note}{join_note}"
 
     else:
         # Optional LLM fallback for complex free-form Postgres questions (still strictly validated below)
         if use_ai_assistant:
-            llm_sql = generate_postgres_sql_with_llm(question, table_name, columns_meta)
+            llm_sql = generate_postgres_sql_with_llm(question, table_name, effective_cols_meta)
             if llm_sql:
                 generated_sql = llm_sql
                 explanation = f"AI-generated SQL query for '{table_name}', validated against read-only allowlist."
 
         if not generated_sql:
-            col_names = ", ".join(c["name"] for c in columns_meta[:10])
+            col_names = ", ".join(c["name"] for c in effective_cols_meta[:10])
             return QueryOutcome(
                 status="clarification_needed",
                 clarification_prompt=_build_clarification_message(
-                    columns_meta,
+                    effective_cols_meta,
                     f"I need more detail to write a safe SQL query for '{table_name}'. Available columns: {col_names}.",
                 ),
             )
@@ -1609,6 +1733,7 @@ def answer_question_for_source(
             max_rows=max_rows,
             query_timeout_ms=query_timeout_ms,
             use_ai_assistant=use_ai_assistant,
+            relationships=source.pg_relationships or [],
         )
 
     return QueryOutcome(status="error", error_message=f"Unsupported source type '{source.source_type}'.")

@@ -14,6 +14,7 @@ from app.services.file_ingestion import (
 )
 from app.services.postgres_connector import (
     PostgresConnectionError,
+    discover_table_relationships,
     inspect_postgres_table,
     validate_and_discover_tables,
 )
@@ -150,6 +151,15 @@ def execute_postgres_refresh_job(job_id: str, db: Session | None = None) -> None
             allowed_schemas=source.pg_allowed_schemas or [],
         )
         source.pg_available_tables = tables
+        source.pg_relationships = discover_table_relationships(
+            host=source.pg_host or "",
+            port=source.pg_port or 5432,
+            database=source.pg_database or "",
+            username=source.pg_username or "",
+            password=password,
+            sslmode=source.pg_sslmode or "prefer",
+            allowed_schemas=source.pg_allowed_schemas or [],
+        )
 
         if source.selected_table and source.selected_table in (source.pg_allowed_tables or []):
             job.progress_pct = 70

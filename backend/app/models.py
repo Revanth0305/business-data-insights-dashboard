@@ -40,6 +40,7 @@ class DataSource(Base):
     pg_allowed_schemas: Mapped[list[str]] = mapped_column(JSON, default=list)
     pg_allowed_tables: Mapped[list[str]] = mapped_column(JSON, default=list)
     pg_available_tables: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    pg_relationships: Mapped[list[dict]] = mapped_column(JSON, default=list)
 
     # Inspection metadata
     selected_table: Mapped[str | None] = mapped_column(String(255), nullable=True)

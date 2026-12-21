@@ -24,6 +24,7 @@ from app.security import (
 from app.services.file_ingestion import FileValidationError, detect_source_type, load_dataframe_from_file
 from app.services.postgres_connector import (
     PostgresConnectionError,
+    discover_table_relationships,
     inspect_postgres_table,
     validate_and_discover_tables,
 )
@@ -177,6 +178,16 @@ def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depen
     except PostgresConnectionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    relationships = discover_table_relationships(
+        host=payload.host,
+        port=payload.port,
+        database=payload.database,
+        username=payload.username,
+        password=payload.password,
+        sslmode=payload.sslmode,
+        allowed_schemas=payload.allowed_schemas,
+    )
+
     available_names = {t["full_name"] for t in available_tables}
     if payload.allowed_tables:
         allowed_tables = [t for t in payload.allowed_tables if t in available_names]
@@ -224,6 +235,7 @@ def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depen
         pg_allowed_schemas=payload.allowed_schemas,
         pg_allowed_tables=allowed_tables,
         pg_available_tables=available_tables,
+        pg_relationships=relationships,
         selected_table=selected_table,
         row_count=inspection["row_count"],
         column_count=inspection["column_count"],
@@ -277,6 +289,15 @@ def update_postgres_access(
     source.pg_allowed_schemas = payload.allowed_schemas
     source.pg_allowed_tables = new_allowed
     source.pg_available_tables = available_tables
+    source.pg_relationships = discover_table_relationships(
+        host=source.pg_host or "",
+        port=source.pg_port or 5432,
+        database=source.pg_database or "",
+        username=source.pg_username or "",
+        password=password,
+        sslmode=source.pg_sslmode or "prefer",
+        allowed_schemas=payload.allowed_schemas,
+    )
     source.selected_table = selected
 
     if selected:

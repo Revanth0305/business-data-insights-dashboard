@@ -1,6 +1,6 @@
 from collections.abc import Generator
 from pathlib import Path
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import get_settings
@@ -26,10 +26,17 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def init_db() -> None:
-    """Create application tables if they do not exist."""
+    """Create application tables if they do not exist and apply additive column migrations."""
     import app.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    if "data_sources" in inspector.get_table_names():
+        existing_cols = {col["name"] for col in inspector.get_columns("data_sources")}
+        if "pg_relationships" not in existing_cols:
+            col_type = "JSON" if engine.dialect.name == "postgresql" else "TEXT"
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE data_sources ADD COLUMN pg_relationships {col_type} DEFAULT '[]'"))
 
 
 def get_db() -> Generator[Session, None, None]:

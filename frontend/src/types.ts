@@ -20,6 +20,14 @@ export interface AvailableTableInfo {
   table_type: string;
 }
 
+export interface TableRelationship {
+  from_table: string;
+  from_column: string;
+  to_table: string;
+  to_column: string;
+  constraint_name?: string | null;
+}
+
 export interface DataSource {
   id: string;
   name: string;
@@ -36,6 +44,7 @@ export interface DataSource {
   pg_allowed_schemas: string[];
   pg_allowed_tables: string[];
   pg_available_tables: AvailableTableInfo[];
+  pg_relationships?: TableRelationship[];
   selected_table: string | null;
   row_count: number | null;
   column_count: number | null;
