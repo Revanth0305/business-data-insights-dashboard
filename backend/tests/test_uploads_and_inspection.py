@@ -160,3 +160,10 @@ def test_messy_csv_currency_headers_and_semicolon_delimiters(client):
     assert q.status_code == 200
     assert q.json()["status"] == "answered"
     assert q.json()["rows"][0]["sum_revenue"] == 2000.5
+
+    # Verify cleaned dataset CSV export returns normalized headers & numeric values
+    cleaned_csv = client.get(f"/api/sources/{src['id']}/export-cleaned")
+    assert cleaned_csv.status_code == 200
+    assert "order_date,region,revenue,notes" in cleaned_csv.text
+    assert "1200.5" in cleaned_csv.text
+    assert "-200.0" in cleaned_csv.text

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Download, FileText, Trash2 } from "lucide-react";
+import { Code2, Download, FileText, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { SavedReport } from "../types";
 import { ChartRenderer } from "./ChartRenderer";
@@ -11,6 +11,7 @@ interface Props {
 
 export const ReportsPanel: React.FC<Props> = ({ reports, onReportsChanged }) => {
   const [selectedId, setSelectedId] = useState<string | null>(reports[0]?.id ?? null);
+  const [showQueryPlan, setShowQueryPlan] = useState(false);
   const active = reports.find((r) => r.id === selectedId) || reports[0] || null;
 
   async function handleDelete(id: string, title: string) {
@@ -83,12 +84,21 @@ export const ReportsPanel: React.FC<Props> = ({ reports, onReportsChanged }) => 
         <div className="glass-card stack">
           <div className="space-between">
             <div>
-              <h3 className="card-title" style={{ fontSize: "1.05rem" }}>{active.title}</h3>
-              <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.8rem" }}>
-                "{active.question_text}" · {active.source_name}
+              <h3 className="card-title" style={{ fontSize: "1.1rem" }}>{active.title}</h3>
+              <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.82rem" }}>
+                Question: "{active.question_text}" · Source: {active.source_name}
               </p>
             </div>
             <div className="row">
+              {active.generated_sql && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowQueryPlan((v) => !v)}
+                >
+                  <Code2 size={13} /> {showQueryPlan ? "Hide Query Plan" : "View Query Plan"}
+                </button>
+              )}
               <a className="btn btn-sm" href={api.reportExportUrl(active.id, "csv")} download>
                 <Download size={13} /> Export CSV
               </a>
@@ -99,13 +109,24 @@ export const ReportsPanel: React.FC<Props> = ({ reports, onReportsChanged }) => 
           </div>
 
           {active.description && <p className="muted" style={{ margin: 0 }}>{active.description}</p>}
+
           <div className="alert alert-info">
-            <strong>Summary:</strong> {active.summary}
+            <strong>Key Finding:</strong> {active.summary}
           </div>
-          {active.generated_sql && <pre className="sql-box">{active.generated_sql}</pre>}
+
+          {showQueryPlan && active.generated_sql && (
+            <div className="stack" style={{ gap: "0.35rem" }}>
+              {active.query_explanation && (
+                <span className="muted" style={{ fontSize: "0.8rem" }}>{active.query_explanation}</span>
+              )}
+              <pre className="sql-box">{active.generated_sql}</pre>
+            </div>
+          )}
+
           <ChartRenderer config={active.chart_config} rows={active.rows} sourceLabel={active.source_name} />
+
           {active.rows.length > 0 && (
-            <div className="table-scroll" style={{ maxHeight: 320 }}>
+            <div className="table-scroll" style={{ maxHeight: 340 }}>
               <table className="data-table">
                 <thead>
                   <tr>

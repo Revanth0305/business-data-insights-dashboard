@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { RefreshCw, RotateCcw, Trash } from "lucide-react";
 import { api } from "../api";
 import type { BackgroundJob } from "../types";
@@ -11,6 +11,10 @@ interface Props {
 export const JobsPanel: React.FC<Props> = ({ jobs, onRefreshJobs }) => {
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    onRefreshJobs();
+  }, [onRefreshJobs]);
 
   async function handleRetry(jobId: string) {
     setError(null);

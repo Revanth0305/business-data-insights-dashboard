@@ -33,6 +33,7 @@ export const api = {
   listSources: () => request<DataSource[]>("/api/sources"),
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
   getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
+  exportCleanedSourceUrl: (id: string) => `${API_BASE}/api/sources/${id}/export-cleaned`,
 
   uploadFile: (file: File, name?: string) => {
     const form = new FormData();

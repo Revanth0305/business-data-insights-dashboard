@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -21,7 +21,7 @@ from app.security import (
     resolve_safe_upload_path,
     sanitize_filename,
 )
-from app.services.file_ingestion import FileValidationError, detect_source_type
+from app.services.file_ingestion import FileValidationError, detect_source_type, load_dataframe_from_file
 from app.services.postgres_connector import (
     PostgresConnectionError,
     inspect_postgres_table,
@@ -57,6 +57,32 @@ def get_source_overview(source_id: str, db: Session = Depends(get_db)):
     if source.status != "ready":
         raise HTTPException(status_code=400, detail=f"Data source is '{source.status}' and not ready yet.")
     return build_source_overview(source)
+
+
+@router.get("/{source_id}/export-cleaned")
+def export_cleaned_dataset(source_id: str, db: Session = Depends(get_db)):
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    if source.status != "ready":
+        raise HTTPException(status_code=400, detail="Data source is not ready for export.")
+    if source.source_type not in ("csv", "excel", "json") or not source.file_path:
+        raise HTTPException(
+            status_code=400,
+            detail="Cleaned dataset CSV export is supported for uploaded file sources. Use Reports for PostgreSQL query exports.",
+        )
+    try:
+        df, _, _ = load_dataframe_from_file(Path(source.file_path), source.source_type)
+    except FileValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    safe_base = sanitize_filename(source.name) or "dataset"
+    csv_bytes = df.to_csv(index=False)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_base}_cleaned.csv"'},
+    )
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

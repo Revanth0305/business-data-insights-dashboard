@@ -296,8 +296,19 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         )}
 
         <div className="glass-card stack">
-          <div className="card-title-row" style={{ marginBottom: 0 }}>
-            <h2 className="card-title">Schema & Data Quality Profile ({source.columns_metadata.length} columns)</h2>
+          <div className="space-between">
+            <h2 className="card-title" style={{ margin: 0 }}>
+              Schema & Data Quality Profile ({source.columns_metadata.length} columns)
+            </h2>
+            {source.status === "ready" && source.source_type !== "postgres" && (
+              <a
+                className="btn btn-primary btn-sm"
+                href={api.exportCleanedSourceUrl(source.id)}
+                download
+              >
+                <Download size={13} /> Download Cleaned Dataset (CSV)
+              </a>
+            )}
           </div>
           <div className="table-scroll">
             <table className="data-table">
