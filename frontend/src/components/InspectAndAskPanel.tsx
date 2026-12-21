@@ -320,21 +320,27 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     let targetMode: "eq" | "contains" =
       activeOv?.breakdown_mode || (/address|location/i.test(targetCol) ? "contains" : "eq");
 
-    if (sourceKind === "chart" && displayChart?.x_key) {
-      const xk = displayChart.x_key;
-      if (xk === "period") {
+    const candidateCol =
+      sourceKind === "chart"
+        ? displayChart?.x_key
+        : activeResult?.status === "answered" && activeResult.rows.length >= 2 && activeResult.columns.length >= 2
+        ? activeResult.columns[0]
+        : undefined;
+
+    if (candidateCol) {
+      if (candidateCol === "period") {
         const periodQuestion = `Show records in ${value}`;
         setQuestion(periodQuestion);
         await runQueryText(periodQuestion);
         return;
       }
-      if (xk === "location") {
+      if (candidateCol === "location") {
         targetCol =
           source.columns_metadata.find((c) => /address|location|city|area/i.test(c.name))?.name || targetCol;
         targetMode = "contains";
-      } else if (realColNames.has(xk)) {
-        targetCol = xk;
-        targetMode = /address|location/i.test(xk) ? "contains" : "eq";
+      } else if (realColNames.has(candidateCol)) {
+        targetCol = candidateCol;
+        targetMode = /address|location/i.test(candidateCol) ? "contains" : "eq";
       }
     }
 
