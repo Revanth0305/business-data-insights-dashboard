@@ -230,6 +230,9 @@ class SourceOverviewOut(BaseModel):
     breakdown_mode: Literal["eq", "contains"] = "eq"
     breakdown_items: list[BreakdownItem] = Field(default_factory=list)
     auto_insights: list[AutoInsight] = Field(default_factory=list)
+    kpi_sparklines: dict[str, list[float]] = Field(default_factory=dict)
+    health_bars: list[int] = Field(default_factory=list)
+    active_filter: str | None = None
 
 
 class PreparationRulesRequest(BaseModel):

@@ -72,6 +72,21 @@ function buildQuickQuestions(source: DataSource): string[] {
   return Array.from(new Set(out)).slice(0, 5);
 }
 
+function toSparkPoints(values: number[] | undefined, fallback: string): string {
+  if (!values || values.length < 2) return fallback;
+  const pts = values.slice(0, 12);
+  const w = 70;
+  const h = 22;
+  return pts
+    .map((v, idx) => {
+      const x = Math.round(2 + (idx / Math.max(1, pts.length - 1)) * w);
+      const clamped = Math.max(5, Math.min(100, v));
+      const y = Math.round(25 - ((clamped - 5) / 95) * h);
+      return `${x},${y}`;
+    })
+    .join(" ");
+}
+
 const Sparkline: React.FC<{ color: string; points: string }> = ({ color, points }) => (
   <svg width="74" height="28" viewBox="0 0 74 28" aria-hidden="true">
     <polyline
@@ -141,6 +156,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
   const [showSql, setShowSql] = useState(false);
   const [showLineage, setShowLineage] = useState(false);
   const [activeSlice, setActiveSlice] = useState<{ column: string; value: string; mode: "eq" | "contains" } | null>(null);
+  const [slicedOverview, setSlicedOverview] = useState<SourceOverview | null>(null);
   const [demos, setDemos] = useState<DemoDatasetInfo[]>([]);
   const [loadingDemo, setLoadingDemo] = useState(false);
 
@@ -171,6 +187,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     setError(null);
     setSaveNotice(null);
     setActiveSlice(null);
+    setSlicedOverview(null);
     setShowLineage(false);
     if (!source) {
       api.listDemoDatasets().then(setDemos).catch(() => {});
@@ -284,22 +301,62 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     await runQueryText(question);
   }
 
-  async function handleSliceSelect(value: string, colOverride?: string, modeOverride?: "eq" | "contains") {
+  async function handleSliceSelect(value: string, sourceKind: "chart" | "breakdown" = "breakdown") {
     if (!source) return;
     if (activeSlice && activeSlice.value === value) {
       setActiveSlice(null);
+      setSlicedOverview(null);
       setActiveResult(null);
       return;
     }
-    const targetCol = colOverride || overview?.breakdown_column || source.columns_metadata.find((c) => c.inferred_type === "string")?.name || "address";
-    const targetMode = modeOverride || overview?.breakdown_mode || (/address|location/i.test(targetCol) ? "contains" : "eq");
-    setActiveSlice({ column: targetCol, value, mode: targetMode });
+
+    const activeOv = (activeSlice && slicedOverview) ? slicedOverview : overview;
+    const realColNames = new Set(source.columns_metadata.map((c) => c.name));
+
+    let targetCol =
+      activeOv?.breakdown_column ||
+      source.columns_metadata.find((c) => c.inferred_type === "string")?.name ||
+      "";
+    let targetMode: "eq" | "contains" =
+      activeOv?.breakdown_mode || (/address|location/i.test(targetCol) ? "contains" : "eq");
+
+    if (sourceKind === "chart" && displayChart?.x_key) {
+      const xk = displayChart.x_key;
+      if (xk === "period") {
+        const periodQuestion = `Show records in ${value}`;
+        setQuestion(periodQuestion);
+        await runQueryText(periodQuestion);
+        return;
+      }
+      if (xk === "location") {
+        targetCol =
+          source.columns_metadata.find((c) => /address|location|city|area/i.test(c.name))?.name || targetCol;
+        targetMode = "contains";
+      } else if (realColNames.has(xk)) {
+        targetCol = xk;
+        targetMode = /address|location/i.test(xk) ? "contains" : "eq";
+      }
+    }
+
+    if (!targetCol || !realColNames.has(targetCol)) {
+      const fallbackQuestion = `Show records matching "${value}"`;
+      setQuestion(fallbackQuestion);
+      await runQueryText(fallbackQuestion);
+      return;
+    }
+
+    const nextSlice = { column: targetCol, value, mode: targetMode };
+    setActiveSlice(nextSlice);
     const sliceQuestion =
       targetMode === "contains"
         ? `Locate all records where ${targetCol} contains "${value}"`
         : `Show all records where ${targetCol} is "${value}"`;
     setQuestion(sliceQuestion);
-    await runQueryText(sliceQuestion);
+
+    await Promise.all([
+      api.getSourceOverview(source.id, nextSlice).then(setSlicedOverview).catch(() => setSlicedOverview(null)),
+      runQueryText(sliceQuestion),
+    ]);
   }
 
   async function handleGetSuggestions() {
@@ -703,14 +760,16 @@ export const InspectAndAskPanel: React.FC<Props> = ({
     );
   }
 
+  const displayOverview = activeSlice && slicedOverview ? slicedOverview : overview;
+
   // Decide Primary Chart: active query chart if available, otherwise real BI Overview chart
   const usingQueryChart = Boolean(activeResult?.chart_config && activeResult.rows.length >= 2);
-  const displayChart = usingQueryChart ? activeResult!.chart_config : overview?.primary_chart ?? null;
-  const displayChartRows = usingQueryChart ? activeResult!.rows : overview?.chart_rows ?? [];
+  const displayChart = usingQueryChart ? activeResult!.chart_config : displayOverview?.primary_chart ?? null;
+  const displayChartRows = usingQueryChart ? activeResult!.rows : displayOverview?.chart_rows ?? [];
 
   // Decide Breakdown Bars: from query if it has label + numeric/share, else overview breakdown
-  let breakdownTitle = overview?.breakdown_title || "Category Breakdown";
-  let breakdownItems: BreakdownItem[] = overview?.breakdown_items || [];
+  let breakdownTitle = displayOverview?.breakdown_title || "Category Breakdown";
+  let breakdownItems: BreakdownItem[] = displayOverview?.breakdown_items || [];
   if (
     activeResult?.status === "answered" &&
     activeResult.rows.length >= 2 &&
@@ -755,9 +814,16 @@ export const InspectAndAskPanel: React.FC<Props> = ({
       ? `Query Results (${activeResult.row_count}${activeResult.truncated ? "+" : ""})`
       : `Dataset Preview (${Math.min(15, source.preview_rows.length)} of ${source.row_count ?? "?"})`;
 
-  const completeness = overview?.completeness_pct ?? 100;
-  const typeCounts = overview?.type_counts ?? { numeric: 0, datetime: 0, text: 0, boolean: 0, other: 0 };
-  const totalCols = Math.max(1, source.column_count ?? source.columns_metadata.length ?? 1);
+  const displayTotalRows = displayOverview?.total_rows ?? source.row_count ?? 0;
+  const displayTotalCols = displayOverview?.total_columns ?? source.column_count ?? source.columns_metadata.length;
+  const completeness = displayOverview?.completeness_pct ?? 100;
+  const typeCounts = displayOverview?.type_counts ?? { numeric: 0, datetime: 0, text: 0, boolean: 0, other: 0 };
+  const totalCols = Math.max(1, displayTotalCols || 1);
+  const spark = displayOverview?.kpi_sparklines || {};
+  const healthBars =
+    displayOverview?.health_bars && displayOverview.health_bars.length > 0
+      ? displayOverview.health_bars
+      : [Math.max(15, Math.round(completeness))];
 
   return (
     <div className="stack">
@@ -772,12 +838,12 @@ export const InspectAndAskPanel: React.FC<Props> = ({
       <section className="kpi-grid" aria-label="Dataset Key Metrics">
         <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#34d399" }}>
           <div className="kpi-top">
-            <span>Total Records</span>
-            <span className="kpi-pill">{source.source_type.toUpperCase()}</span>
+            <span>{activeSlice ? "Sliced Records" : "Total Records"}</span>
+            <span className="kpi-pill">{activeSlice ? "SLICED" : source.source_type.toUpperCase()}</span>
           </div>
           <div className="kpi-value-row">
-            <span className="kpi-value">{(source.row_count ?? 0).toLocaleString()}</span>
-            <Sparkline color="#34d399" points="2,22 16,18 28,20 42,11 56,14 72,5" />
+            <span className="kpi-value">{displayTotalRows.toLocaleString()}</span>
+            <Sparkline color="#34d399" points={toSparkPoints(spark.records, "2,22 16,18 28,20 42,11 56,14 72,5")} />
           </div>
         </div>
 
@@ -789,21 +855,21 @@ export const InspectAndAskPanel: React.FC<Props> = ({
             </span>
           </div>
           <div className="kpi-value-row">
-            <span className="kpi-value">{source.column_count ?? source.columns_metadata.length}</span>
-            <Sparkline color="#818cf8" points="2,20 18,22 32,14 48,16 60,9 72,7" />
+            <span className="kpi-value">{displayTotalCols}</span>
+            <Sparkline color="#818cf8" points={toSparkPoints(spark.columns, "2,20 18,22 32,14 48,16 60,9 72,7")} />
           </div>
         </div>
 
         <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#22d3ee" }}>
           <div className="kpi-top">
-            <span>Data Completeness</span>
+            <span>{activeSlice ? "Slice Completeness" : "Data Completeness"}</span>
             <span className="kpi-pill" style={{ background: "rgba(34,211,238,0.14)", color: "#67e8f9" }}>
               {completeness >= 95 ? "Healthy" : "Has Nulls"}
             </span>
           </div>
           <div className="kpi-value-row">
             <span className="kpi-value">{completeness}%</span>
-            <Sparkline color="#22d3ee" points="2,24 18,17 34,19 50,10 62,11 72,4" />
+            <Sparkline color="#22d3ee" points={toSparkPoints(spark.completeness, "2,24 18,17 34,19 50,10 62,11 72,4")} />
           </div>
         </div>
 
@@ -820,7 +886,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
             <span className="kpi-value">
               {activeResult ? activeResult.row_count.toLocaleString() : reportsCount}
             </span>
-            <Sparkline color="#fbbf24" points="2,18 16,22 30,13 44,18 58,8 72,10" />
+            <Sparkline color="#fbbf24" points={toSparkPoints(spark.activity, "2,18 16,22 30,13 44,18 58,8 72,10")} />
           </div>
         </div>
       </section>
@@ -833,6 +899,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
             className="slice-pill"
             onClick={() => {
               setActiveSlice(null);
+              setSlicedOverview(null);
               setActiveResult(null);
             }}
           >
@@ -841,9 +908,9 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         </div>
       )}
 
-      {overview?.auto_insights && overview.auto_insights.length > 0 && (
+      {displayOverview?.auto_insights && displayOverview.auto_insights.length > 0 && (
         <section className="insight-strip" aria-label="Auto-Insights Radar">
-          {overview.auto_insights.map((ins, idx) => (
+          {displayOverview.auto_insights.map((ins, idx) => (
             <button
               key={idx}
               type="button"
@@ -879,7 +946,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
               sourceLabel={source.selected_table ? `${source.name} (${source.selected_table})` : source.name}
               badgeLabel={usingQueryChart ? "Query Visual" : "Auto BI Overview"}
               activeSliceValue={activeSlice?.value ?? null}
-              onSliceSelect={(val) => handleSliceSelect(val)}
+              onSliceSelect={(val) => handleSliceSelect(val, "chart")}
             />
           ) : (
             <div className="stack" style={{ padding: "1.5rem 0.5rem" }}>
@@ -891,8 +958,8 @@ export const InspectAndAskPanel: React.FC<Props> = ({
               </p>
             </div>
           )}
-          {!usingQueryChart && overview?.chart_caption && (
-            <span className="muted" style={{ fontSize: "0.78rem" }}>{overview.chart_caption}</span>
+          {!usingQueryChart && displayOverview?.chart_caption && (
+            <span className="muted" style={{ fontSize: "0.78rem" }}>{displayOverview.chart_caption}</span>
           )}
         </div>
 
@@ -929,9 +996,14 @@ export const InspectAndAskPanel: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="mini-bars" aria-hidden="true">
-            {[28, 42, 35, 58, 48, 72, 65, 86, 78, 94, 82, 100].map((h, i) => (
-              <div key={i} className="mini-bar" style={{ height: `${h}%` }} />
+          <div className="mini-bars" aria-label="Live dataset distribution bars">
+            {healthBars.map((h, i) => (
+              <div
+                key={i}
+                className="mini-bar"
+                style={{ height: `${Math.max(8, Math.min(100, h))}%` }}
+                title={`Bucket ${i + 1}: ${h}%`}
+              />
             ))}
           </div>
 

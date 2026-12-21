@@ -520,6 +520,7 @@ def execute_readonly_sql(
     validated_sql: str,
     max_rows: int = 1000,
     query_timeout_ms: int = 10000,
+    params: tuple[Any, ...] | list[Any] | None = None,
 ) -> dict[str, Any]:
     """Execute a pre-validated SELECT query in a strict READ ONLY transaction."""
     conn = _open_readonly_connection(host, port, database, username, password, sslmode)
@@ -530,7 +531,8 @@ def execute_readonly_sql(
                 cur.execute("SET TRANSACTION READ ONLY")
                 cur.execute(f"SET LOCAL statement_timeout = {int(query_timeout_ms)}")
                 wrapped = f"SELECT * FROM ({validated_sql}) AS _insights_subq LIMIT %s"
-                cur.execute(wrapped, (int(max_rows) + 1,))
+                exec_params = tuple([*(params or ()), int(max_rows) + 1])
+                cur.execute(wrapped, exec_params)
                 fetched = cur.fetchall()
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         truncated = len(fetched) > max_rows

@@ -71,13 +71,22 @@ def get_source(
 @router.get("/{source_id}/overview", response_model=SourceOverviewOut)
 def get_source_overview(
     source_id: str,
+    filter_col: str | None = None,
+    filter_val: str | None = None,
+    filter_mode: str = "eq",
     user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
     source = ensure_source_access(db.get(DataSource, source_id), user)
     if source.status != "ready":
         raise HTTPException(status_code=400, detail=f"Data source is '{source.status}' and not ready yet.")
-    return build_source_overview(source)
+    mode_norm = "contains" if filter_mode == "contains" else "eq"
+    return build_source_overview(
+        source,
+        filter_col=filter_col,
+        filter_val=filter_val,
+        filter_mode=mode_norm,
+    )
 
 
 @router.get("/{source_id}/export-cleaned")

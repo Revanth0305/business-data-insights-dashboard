@@ -347,3 +347,88 @@ def test_scheduled_backup_and_due_runner(client):
     assert patch_resp.status_code == 200
     assert patch_resp.json()["enabled"] is False
     assert client.delete(f"/api/jobs/schedules/{sched_id}").status_code == 204
+
+
+def test_postgres_sql_overview_and_unreachable_fallback(client, monkeypatch):
+    from app.services.postgres_connector import PostgresConnectionError
+
+    monkeypatch.setattr(
+        "app.routers.sources.validate_and_discover_tables",
+        lambda **kwargs: [
+            {"schema_name": "public", "table_name": "metrics", "full_name": "public.metrics", "table_type": "BASE TABLE"},
+        ],
+    )
+    monkeypatch.setattr("app.routers.sources.discover_table_relationships", lambda **kwargs: [])
+    monkeypatch.setattr(
+        "app.routers.sources.inspect_postgres_table",
+        lambda **kwargs: {
+            "row_count": 5000,
+            "column_count": 3,
+            "columns_metadata": [
+                {"name": "recorded_at", "inferred_type": "datetime", "nullable": False, "missing_count": 0, "missing_pct": 0.0, "distinct_count": 4, "sample_values": ["2026-01-01"], "top_values": [], "warnings": []},
+                {"name": "region", "inferred_type": "string", "nullable": False, "missing_count": 0, "missing_pct": 0.0, "distinct_count": 2, "sample_values": ["West"], "top_values": [], "warnings": []},
+                {"name": "amount", "inferred_type": "float", "nullable": False, "missing_count": 0, "missing_pct": 0.0, "distinct_count": 50, "sample_values": [100.0], "top_values": [], "warnings": []},
+            ],
+            "preview_rows": [{"recorded_at": "2026-01-01", "region": "West", "amount": 100.0}],
+            "preparation_notes": ["Connected in read-only mode."],
+        },
+    )
+
+    pg_resp = client.post(
+        "/api/sources/postgres",
+        json={
+            "name": "Metrics PG",
+            "host": "db.internal",
+            "port": 5432,
+            "database": "bi",
+            "username": "ro",
+            "password": "secret",
+            "sslmode": "prefer",
+            "allowed_schemas": ["public"],
+            "allowed_tables": ["public.metrics"],
+        },
+    )
+    assert pg_resp.status_code == 201
+    pg_id = pg_resp.json()["id"]
+
+    def fake_pg_overview_sql(**kwargs):
+        sql = kwargs["validated_sql"]
+        if "nn_0" in sql:
+            return {"rows": [{"total_rows": 5000, "nn_0": 5000, "nn_1": 5000, "nn_2": 5000}], "columns": ["total_rows"], "row_count": 1, "truncated": False, "execution_ms": 4}
+        if "DATE_TRUNC" in sql:
+            return {
+                "rows": [
+                    {"period": "2026-01", "amount": 1000.0, "_cnt": 1200},
+                    {"period": "2026-02", "amount": 2500.0, "_cnt": 1300},
+                    {"period": "2026-03", "amount": 2400.0, "_cnt": 1250},
+                ],
+                "columns": ["period", "amount", "_cnt"],
+                "row_count": 3,
+                "truncated": False,
+                "execution_ms": 5,
+            }
+        if "PERCENTILE_CONT" in sql:
+            return {"rows": [{"q1": 50.0, "q3": 150.0, "min_v": -300.0, "max_v": 900.0}], "columns": ["q1", "q3", "min_v", "max_v"], "row_count": 1, "truncated": False, "execution_ms": 4}
+        if "hi_cnt" in sql:
+            return {"rows": [{"hi_cnt": 3, "lo_cnt": 1}], "columns": ["hi_cnt", "lo_cnt"], "row_count": 1, "truncated": False, "execution_ms": 4}
+        return {"rows": [{"label": "West", "val": 3800.0}, {"label": "East", "val": 2100.0}], "columns": ["label", "val"], "row_count": 2, "truncated": False, "execution_ms": 4}
+
+    monkeypatch.setattr("app.services.overview_builder.execute_readonly_sql", fake_pg_overview_sql)
+
+    ov_resp = client.get(f"/api/sources/{pg_id}/overview")
+    assert ov_resp.status_code == 200
+    ov = ov_resp.json()
+    assert ov["total_rows"] == 5000
+    titles = [i["title"] for i in ov["auto_insights"]]
+    assert any("Outlier(s) in amount" in t for t in titles)
+    assert any("Spike" in t for t in titles)
+
+    # Unreachable PostgreSQL gracefully falls back to preview_rows
+    def failing_pg_sql(**kwargs):
+        raise PostgresConnectionError("Host unreachable")
+
+    monkeypatch.setattr("app.services.overview_builder.execute_readonly_sql", failing_pg_sql)
+    fb_resp = client.get(f"/api/sources/{pg_id}/overview")
+    assert fb_resp.status_code == 200
+    assert fb_resp.json()["total_rows"] == 5000
+    assert any("Preview-Sample" in i["title"] for i in fb_resp.json()["auto_insights"])

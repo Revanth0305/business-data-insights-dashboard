@@ -200,6 +200,9 @@ export interface SourceOverview {
   breakdown_mode?: "eq" | "contains";
   breakdown_items: BreakdownItem[];
   auto_insights: AutoInsight[];
+  kpi_sparklines?: Record<string, number[]>;
+  health_bars?: number[];
+  active_filter?: string | null;
 }
 
 export interface ScheduledJob {

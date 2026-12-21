@@ -322,3 +322,53 @@ def test_demo_catalog_auto_insights_lineage_and_briefing(client) -> None:
     assert briefing_resp.status_code == 200
     assert "text/html" in briefing_resp.headers.get("content-type", "")
     assert "Bangalore Leads Q4 Check" in briefing_resp.text
+
+
+def test_sliced_overview_sparklines_and_full_anomaly_detection(client) -> None:
+    # 1. Cross-filtered overview on demo dataset updates KPIs & returns real sparklines/health_bars
+    load_resp = client.post("/api/sources/demo/karnataka_leads")
+    assert load_resp.status_code == 201
+    demo_id = load_resp.json()["source"]["id"]
+
+    full_ov = client.get(f"/api/sources/{demo_id}/overview").json()
+    assert full_ov["total_rows"] == 120
+    assert len(full_ov["health_bars"]) >= 6
+    assert len(full_ov["kpi_sparklines"].get("records", [])) >= 2
+
+    sliced_ov = client.get(
+        f"/api/sources/{demo_id}/overview",
+        params={"filter_col": "address", "filter_val": "Bangalore", "filter_mode": "contains"},
+    )
+    assert sliced_ov.status_code == 200
+    sdata = sliced_ov.json()
+    assert sdata["total_rows"] == 60
+    assert "Bangalore" in (sdata["active_filter"] or "")
+
+    # 2. Historical spike (not latest month) + two-sided IQR outliers on 2nd numeric column
+    anomaly_csv = "\n".join([
+        "tx_date,segment,revenue,margin",
+        "2026-01-10,Core,100,20",
+        "2026-02-10,Core,350,21",
+        "2026-03-10,Core,340,22",
+        "2026-04-10,Core,345,20",
+        "2026-05-10,Core,342,19",
+        "2026-06-10,Core,348,21",
+        "2026-07-10,Core,346,20",
+        "2026-08-10,Core,349,-450",
+        "2026-09-10,Core,351,980",
+        "2026-10-10,Core,350,22",
+    ]).encode("utf-8")
+    up = client.post(
+        "/api/sources/upload",
+        files={"file": ("anomalies.csv", io.BytesIO(anomaly_csv), "text/csv")},
+    )
+    assert up.status_code == 201
+    anom_id = up.json()["source"]["id"]
+
+    aov = client.get(f"/api/sources/{anom_id}/overview")
+    assert aov.status_code == 200
+    titles = [i["title"] for i in aov.json()["auto_insights"]]
+    details = " ".join(i["detail"] for i in aov.json()["auto_insights"])
+    assert any("Peak Historical Spike" in t for t in titles)
+    assert any("Outlier(s) in margin" in t for t in titles)
+    assert "1 high" in details and "1 low" in details

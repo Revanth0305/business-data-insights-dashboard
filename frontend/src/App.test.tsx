@@ -56,10 +56,11 @@ describe("Business Data Insights Dashboard UI", () => {
         );
       }
       if (url.includes("/api/sources/src-1/overview")) {
+        const isSliced = url.includes("filter_val=Bangalore");
         return new Response(
           JSON.stringify({
             source_id: "src-1",
-            total_rows: 493,
+            total_rows: isSliced ? 60 : 493,
             total_columns: 3,
             completeness_pct: 100,
             type_counts: { numeric: 1, datetime: 0, text: 2, boolean: 0, other: 0 },
@@ -68,7 +69,40 @@ describe("Business Data Insights Dashboard UI", () => {
             chart_rows: [],
             chart_caption: "",
             breakdown_title: "Top Locations (address)",
+            breakdown_column: "address",
+            breakdown_mode: "contains",
             breakdown_items: [{ label: "Bangalore", count: 70, pct: 60 }],
+            auto_insights: [],
+            kpi_sparklines: { records: [20, 45, 70, 100], columns: [100, 100, 100] },
+            health_bars: [85, 92, 100],
+            active_filter: isSliced ? "address = Bangalore" : null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/questions/ask")) {
+        return new Response(
+          JSON.stringify({
+            id: "q-1",
+            source_id: "src-1",
+            target_table: null,
+            question: 'Locate all records where address contains "Bangalore"',
+            status: "answered",
+            clarification_prompt: null,
+            summary: "Found 60 matching rows.",
+            generated_sql: "-- filter",
+            query_explanation: "Filtered address",
+            columns: ["company", "address", "revenue"],
+            rows: [{ company: "Acme", address: "MG Road, Bangalore", revenue: 1200 }],
+            row_count: 60,
+            truncated: false,
+            chart_config: null,
+            lineage: null,
+            ai_assisted: false,
+            ai_summary: null,
+            execution_ms: 8,
+            error_message: null,
+            created_at: new Date().toISOString(),
           }),
           { status: 200 }
         );
@@ -91,6 +125,15 @@ describe("Business Data Insights Dashboard UI", () => {
     expect(screen.getByText("493")).toBeInTheDocument();
     expect(screen.getAllByText("100%").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Local Engine")).toBeInTheDocument();
+
+    // Cross-filtering a breakdown slice updates KPI strip
+    const bangaloreBar = await screen.findByText("Bangalore");
+    fireEvent.click(bangaloreBar);
+    await waitFor(() => {
+      expect(screen.getByText("Sliced Records")).toBeInTheDocument();
+      expect(screen.getByText(/Active Slice: address = "Bangalore"/i)).toBeInTheDocument();
+    });
+    expect(screen.getAllByText("60").length).toBeGreaterThanOrEqual(1);
 
     // Switch to Saved Reports
     fireEvent.click(screen.getByRole("button", { name: /Saved Reports/i }));

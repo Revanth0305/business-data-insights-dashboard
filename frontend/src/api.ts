@@ -14,7 +14,7 @@ import type {
   UserProfile,
 } from "./types";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const TOKEN_KEY = "insights_auth_token";
 
 export function getStoredToken(): string | null {
@@ -85,7 +85,15 @@ export const api = {
       method: "POST",
     }),
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
-  getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
+  getSourceOverview: (
+    id: string,
+    slice?: { column: string; value: string; mode: "eq" | "contains" } | null
+  ) => {
+    const qs = slice
+      ? `?filter_col=${encodeURIComponent(slice.column)}&filter_val=${encodeURIComponent(slice.value)}&filter_mode=${encodeURIComponent(slice.mode)}`
+      : "";
+    return request<SourceOverview>(`/api/sources/${id}/overview${qs}`);
+  },
   exportCleanedSourceUrl: (id: string) => `${API_BASE}/api/sources/${id}/export-cleaned`,
   updatePreparationRules: (id: string, rules: PreparationRules) =>
     request<DataSource>(`/api/sources/${id}/preparation-rules`, {
