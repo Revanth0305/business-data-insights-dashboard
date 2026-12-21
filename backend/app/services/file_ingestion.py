@@ -1,5 +1,7 @@
+import csv
 import json
 import math
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,12 @@ SUPPORTED_EXTENSIONS = {
     ".xls": "excel",
     ".json": "json",
 }
+
+_NULL_TOKENS = {"", "na", "n/a", "null", "none", "nan", "-", "--", "nil"}
+_FORMATTED_NUM_RE = re.compile(
+    r"^\s*\(?\s*[-+]?\s*[$€£₹]?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*%?\s*\)?\s*$"
+    r"|^\s*\(?\s*[-+]?\s*[$€£₹]?\s*\d+(?:\.\d+)?\s*%?\s*\)?\s*$"
+)
 
 
 class FileValidationError(ValueError):
@@ -69,9 +77,79 @@ def _looks_like_date_col(col_name: str, series: pd.Series) -> bool:
     return iso_matches >= max(1, len(sample) // 2)
 
 
+def _try_parse_formatted_numeric(series: pd.Series) -> pd.Series | None:
+    """Coerce currency, comma-grouped, percentage, or accounting-negative strings to numeric if >=80% match."""
+    non_null = series.dropna()
+    if non_null.empty:
+        return None
+    as_str = non_null.astype(str).str.strip()
+    matches = as_str.str.match(_FORMATTED_NUM_RE)
+    if matches.sum() < max(1, int(len(as_str) * 0.8)):
+        return None
+
+    def _clean_num(val: Any) -> Any:
+        if val is None or (not isinstance(val, str) and pd.isna(val)):
+            return np.nan
+        s = str(val).strip()
+        if not s:
+            return np.nan
+        negative = s.startswith("(") and s.endswith(")")
+        if negative:
+            s = s[1:-1].strip()
+        s = s.replace(",", "").replace("$", "").replace("€", "").replace("£", "").replace("₹", "").replace("%", "").strip()
+        try:
+            num = float(s)
+            return -num if negative else num
+        except ValueError:
+            return np.nan
+
+    parsed = series.apply(_clean_num)
+    if int(parsed.notna().sum()) == 0:
+        return None
+    return pd.to_numeric(parsed, errors="coerce")
+
+
+def _promote_detected_header(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """
+    Detect when leading banner/title/blank rows pushed the real header row down
+    (common in Excel reports and exported CSVs) and promote the real header row.
+    """
+    cols = [str(c) for c in df.columns]
+    unnamed_count = sum(1 for c in cols if c.startswith("Unnamed:") or c.strip() == "")
+    if len(cols) == 0 or unnamed_count <= max(1, len(cols) // 2):
+        return df, None
+
+    best_idx: int | None = None
+    best_score = -1
+    scan_limit = min(10, len(df))
+    for idx in range(scan_limit):
+        row_vals = df.iloc[idx].tolist()
+        non_empty = [str(v).strip() for v in row_vals if v is not None and not (isinstance(v, float) and math.isnan(v)) and str(v).strip()]
+        # Prefer rows with multiple distinct text labels
+        str_labels = [v for v in non_empty if not _FORMATTED_NUM_RE.match(v)]
+        if len(non_empty) >= 2 and len(str_labels) >= max(2, len(non_empty) // 2):
+            score = len(non_empty) * 2 + len(set(non_empty))
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+
+    if best_idx is None:
+        return df, None
+
+    new_headers = [
+        str(v).strip() if v is not None and not (isinstance(v, float) and math.isnan(v)) and str(v).strip() else f"column_{i + 1}"
+        for i, v in enumerate(df.iloc[best_idx].tolist())
+    ]
+    trimmed = df.iloc[best_idx + 1 :].copy().reset_index(drop=True)
+    trimmed.columns = new_headers
+    return trimmed, f"Detected table header on row {best_idx + 2} (skipped {best_idx + 1} leading title/blank row(s))."
+
+
 def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]], list[str]]:
     notes: list[str] = []
-    working = df.copy()
+    working, header_note = _promote_detected_header(df.copy())
+    if header_note:
+        notes.append(header_note)
 
     # Normalize column names cleanly while disclosing any changes
     original_cols = [str(c) for c in working.columns]
@@ -79,7 +157,7 @@ def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     seen: dict[str, int] = {}
     renamed = False
     for idx, raw_col in enumerate(original_cols):
-        name = raw_col.strip() or f"column_{idx + 1}"
+        name = raw_col.strip().lstrip("\ufeff") or f"column_{idx + 1}"
         if name in seen:
             seen[name] += 1
             name = f"{name}_{seen[name]}"
@@ -100,6 +178,37 @@ def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     if empty_row_count > 0:
         working = working.dropna(how="all").reset_index(drop=True)
         notes.append(f"Excluded {empty_row_count} completely blank row(s) during inspection.")
+
+    # Trim whitespace & standardize placeholder missing tokens in object/string columns
+    cleaned_text_cols = 0
+    for col in working.columns:
+        if working[col].dtype == object:
+            has_nested = working[col].apply(lambda v: isinstance(v, (list, dict))).any()
+            if not has_nested:
+                orig = working[col]
+
+                def _clean_cell(v: Any) -> Any:
+                    if not isinstance(v, str):
+                        return v
+                    s = v.strip()
+                    if s.lower() in _NULL_TOKENS:
+                        return np.nan
+                    return s
+
+                cleaned_col = orig.apply(_clean_cell)
+                if not cleaned_col.equals(orig):
+                    cleaned_text_cols += 1
+                    working[col] = cleaned_col
+    if cleaned_text_cols > 0:
+        notes.append(
+            f"Trimmed whitespace and standardized placeholder missing tokens (e.g. N/A, -) in {cleaned_text_cols} column(s)."
+        )
+
+    # Re-check empty rows after null token normalization
+    extra_empty = int(working.isna().all(axis=1).sum())
+    if extra_empty > 0:
+        working = working.dropna(how="all").reset_index(drop=True)
+        notes.append(f"Excluded {extra_empty} row(s) containing only missing placeholders.")
 
     columns_meta: list[dict[str, Any]] = []
     total_rows = len(working)
@@ -127,8 +236,22 @@ def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
         elif pd.api.types.is_datetime64_any_dtype(series):
             inferred = "datetime"
         else:
-            # Try safe date inference for date-like string columns
-            if _looks_like_date_col(col, series):
+            # Try formatted currency/comma numeric coercion first, then dates
+            coerced_num = _try_parse_formatted_numeric(series)
+            if coerced_num is not None:
+                non_null_orig = int(series.notna().sum())
+                non_null_num = int(coerced_num.notna().sum())
+                working[col] = coerced_num
+                series = working[col]
+                non_null_clean = series.dropna()
+                if not non_null_clean.empty and (non_null_clean % 1 == 0).all():
+                    inferred = "integer"
+                else:
+                    inferred = "float"
+                notes.append(f"Parsed formatted numbers/currency in column '{col}' as {inferred} values.")
+                if non_null_orig > non_null_num:
+                    warnings.append(f"{non_null_orig - non_null_num} non-numeric value(s) treated as missing.")
+            elif _looks_like_date_col(col, series):
                 parsed_dates = pd.to_datetime(series, errors="coerce", format="mixed")
                 non_null_orig = int(series.notna().sum())
                 non_null_parsed = int(parsed_dates.notna().sum())
@@ -153,6 +276,9 @@ def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
         non_null = series.dropna()
         distinct_count = int(non_null.nunique()) if not non_null.empty else 0
         samples = [_to_json_scalar(v) for v in non_null.head(3).tolist()]
+        top_values: list[Any] = []
+        if inferred in ("string", "boolean") and distinct_count > 0 and distinct_count <= 50:
+            top_values = [_to_json_scalar(v) for v in non_null.value_counts().head(25).index.tolist()]
 
         columns_meta.append(
             {
@@ -163,11 +289,49 @@ def _normalize_and_profile(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
                 "missing_pct": missing_pct,
                 "distinct_count": distinct_count,
                 "sample_values": samples,
+                "top_values": top_values,
                 "warnings": warnings,
             }
         )
 
     return working, columns_meta, notes
+
+
+def _read_csv_smart(file_path: Path) -> tuple[pd.DataFrame, list[str]]:
+    notes: list[str] = []
+    encoding = "utf-8-sig"
+    try:
+        raw_sample = file_path.read_text(encoding="utf-8-sig")[:8192]
+    except UnicodeDecodeError:
+        encoding = "latin-1"
+        raw_sample = file_path.read_text(encoding="latin-1")[:8192]
+        notes.append("Decoded CSV using Latin-1 fallback encoding.")
+
+    sep = ","
+    try:
+        dialect = csv.Sniffer().sniff(raw_sample, delimiters=",;\t|")
+        if dialect.delimiter in (",", ";", "\t", "|"):
+            sep = dialect.delimiter
+    except csv.Error:
+        sep = ","
+
+    df = pd.read_csv(file_path, encoding=encoding, sep=sep)
+    if sep != ",":
+        sep_label = "tab" if sep == "\t" else sep
+        notes.append(f"Detected '{sep_label}' delimiter in CSV file.")
+    return df, notes
+
+
+def _read_excel_smart(file_path: Path) -> tuple[pd.DataFrame, list[str]]:
+    notes: list[str] = []
+    xls = pd.ExcelFile(file_path, engine="openpyxl")
+    for idx, sheet in enumerate(xls.sheet_names):
+        df = xls.parse(sheet)
+        if not df.empty and len(df.columns) > 0:
+            if idx > 0 or len(xls.sheet_names) > 1:
+                notes.append(f"Loaded Excel sheet '{sheet}' ({idx + 1} of {len(xls.sheet_names)}).")
+            return df, notes
+    return pd.DataFrame(), notes
 
 
 def load_dataframe_from_file(file_path: Path, source_type: str) -> tuple[pd.DataFrame, list[dict[str, Any]], list[str]]:
@@ -181,15 +345,13 @@ def load_dataframe_from_file(file_path: Path, source_type: str) -> tuple[pd.Data
 
     try:
         if source_type == "csv":
-            try:
-                df = pd.read_csv(file_path, encoding="utf-8")
-            except UnicodeDecodeError:
-                df = pd.read_csv(file_path, encoding="latin-1")
-                extra_notes.append("Decoded CSV using Latin-1 fallback encoding.")
+            df, csv_notes = _read_csv_smart(file_path)
+            extra_notes.extend(csv_notes)
         elif source_type == "excel":
-            df = pd.read_excel(file_path, engine="openpyxl")
+            df, xl_notes = _read_excel_smart(file_path)
+            extra_notes.extend(xl_notes)
         elif source_type == "json":
-            with file_path.open("r", encoding="utf-8") as fh:
+            with file_path.open("r", encoding="utf-8-sig") as fh:
                 payload = json.load(fh)
             if isinstance(payload, list):
                 if not payload:

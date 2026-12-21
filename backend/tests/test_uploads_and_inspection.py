@@ -124,3 +124,39 @@ def test_invalid_empty_and_oversized_files(client):
     assert src["status"] == "failed"
     assert job["status"] == "failed"
     assert "Invalid JSON syntax" in (job["error_message"] or "")
+
+
+def test_messy_csv_currency_headers_and_semicolon_delimiters(client):
+    messy_csv = (
+        "Quarterly Business Export;;;\n"
+        ";;;\n"
+        "order_date;region;revenue;notes\n"
+        "2026-01-10; West ;$1,200.50;N/A\n"
+        "2026-01-15;East;($200.00);Refund\n"
+        "2026-02-10;West;$800.00;-\n"
+    ).encode("utf-8-sig")
+
+    resp = client.post(
+        "/api/sources/upload",
+        files={"file": ("messy_export.csv", io.BytesIO(messy_csv), "text/csv")},
+    )
+    assert resp.status_code == 201
+    src = client.get(f"/api/sources/{resp.json()['source']['id']}").json()
+    assert src["status"] == "ready"
+    assert src["row_count"] == 3
+    col_map = {c["name"]: c for c in src["columns_metadata"]}
+    assert col_map["revenue"]["inferred_type"] == "float"
+    assert col_map["order_date"]["inferred_type"] == "datetime"
+    assert col_map["notes"]["missing_count"] == 2
+    assert "West" in col_map["region"]["top_values"]
+    assert any("Detected ';'" in n for n in src["preparation_notes"])
+    assert any("Parsed formatted numbers/currency" in n for n in src["preparation_notes"])
+
+    # Verify numeric query works seamlessly on parsed currency column
+    q = client.post(
+        "/api/questions/ask",
+        json={"source_id": src["id"], "question": "What is total revenue in West?"},
+    )
+    assert q.status_code == 200
+    assert q.json()["status"] == "answered"
+    assert q.json()["rows"][0]["sum_revenue"] == 2000.5

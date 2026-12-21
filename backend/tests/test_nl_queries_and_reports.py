@@ -86,3 +86,179 @@ def test_nl_questions_monthly_growth_top_missing_and_ambiguous(client):
     json_export = client.get(f"/api/reports/{rep_id}/export?format=json")
     assert json_export.status_code == 200
     assert json_export.json()["title"] == "Top Products Report"
+
+
+def test_nl_filters_multiseries_share_and_multimetric(client):
+    csv_data = (
+        "order_date,region,product,revenue,units\n"
+        "2026-01-10,West,Laptop,2000,2\n"
+        "2026-01-15,East,Monitor,500,5\n"
+        "2026-02-10,West,Laptop,3500,3\n"
+        "2026-02-15,East,Monitor,600,6\n"
+        "2026-02-20,South,Keyboard,300,10\n"
+    ).encode("utf-8")
+    up = client.post(
+        "/api/sources/upload",
+        files={"file": ("multi.csv", io.BytesIO(csv_data), "text/csv")},
+    )
+    assert up.status_code == 201
+    source_id = up.json()["source"]["id"]
+
+    # Categorical filter
+    in_west = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "What is total revenue in West?"},
+    ).json()
+    assert in_west["status"] == "answered"
+    assert in_west["rows"][0]["sum_revenue"] == 5500.0
+
+    # Exclusion filter + numeric threshold
+    excl = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "Total revenue excluding South where revenue > 1000"},
+    ).json()
+    assert excl["status"] == "answered"
+    assert excl["rows"][0]["sum_revenue"] == 5500.0
+
+    # Multi-series monthly breakdown
+    ms = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "Monthly revenue by region"},
+    ).json()
+    assert ms["status"] == "answered"
+    assert "West" in ms["columns"] and "East" in ms["columns"]
+    assert ms["chart_config"]["chart_type"] == "line"
+    assert len(ms["chart_config"]["series"]) >= 2
+
+    # Share of total
+    share = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "Share of revenue by region"},
+    ).json()
+    assert share["status"] == "answered"
+    assert "share_pct" in share["columns"]
+    assert share["chart_config"]["chart_type"] == "pie"
+
+    # Multi-metric breakdown
+    mm = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "Show revenue and units by region"},
+    ).json()
+    assert mm["status"] == "answered"
+    assert "sum_revenue" in mm["columns"] and "sum_units" in mm["columns"]
+
+
+def test_row_level_address_substring_search_493_rows(client):
+    lines = ["lead_id,company,address,industry"]
+    bangalore_count = 0
+    for i in range(1, 494):
+        if i % 7 == 0:
+            addr = f'"{i} 100 Feet Road, Koramangala, Bangalore 560034"'
+            bangalore_count += 1
+        elif i % 11 == 0:
+            addr = f'"{i} MG Road, Indiranagar, Bangalore 560038"'
+            bangalore_count += 1
+        else:
+            addr = f'"{i} Anna Salai, Chennai 600002"'
+        lines.append(f"{i},Lead Corp {i},{addr},Software")
+
+    up = client.post(
+        "/api/sources/upload",
+        files={"file": ("leads_493.csv", io.BytesIO("\n".join(lines).encode("utf-8")), "text/csv")},
+    )
+    assert up.status_code == 201
+    source_id = up.json()["source"]["id"]
+
+    # Exact user-style phrasing referencing address column + hyphenated location
+    q1 = client.post(
+        "/api/questions/ask",
+        json={
+            "source_id": source_id,
+            "question": "by reading the address column, locate all the Bangalore-situated leads",
+        },
+    ).json()
+    assert q1["status"] == "answered"
+    assert q1["row_count"] == bangalore_count
+    assert all("Bangalore" in row["address"] for row in q1["rows"])
+
+    # Without naming the address column explicitly
+    q2 = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "locate all Bangalore leads"},
+    ).json()
+    assert q2["status"] == "answered"
+    assert q2["row_count"] == bangalore_count
+
+    # Count query with substring filter
+    q3 = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "How many leads in address contain Koramangala?"},
+    ).json()
+    assert q3["status"] == "answered"
+    assert q3["rows"][0]["total_rows"] == len([i for i in range(1, 494) if i % 7 == 0])
+
+    # Zero-match search returns truthful 0-row result instead of clarification
+    q4 = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "locate all Mars-situated leads in address"},
+    ).json()
+    assert q4["status"] == "answered"
+    assert q4["row_count"] == 0
+
+
+def test_multi_location_differentiation_and_overview(client):
+    lines = ["lead_id,company,address"]
+    cities = [
+        "12 MG Road, Bangalore 560001",
+        "45 Palace Rd, Mysore 570001",
+        "8 Station Rd, Dharwad 580001",
+        "22 Karwar Rd, Uttar Kannada 581301",
+        "90 Main Rd, Bangalore 560038",
+        "14 Temple St, Mysore 570002",
+    ]
+    for idx, addr in enumerate(cities, start=1):
+        lines.append(f'{idx},Company {idx},"{addr}"')
+
+    up = client.post(
+        "/api/sources/upload",
+        files={"file": ("karnataka_leads.csv", io.BytesIO("\n".join(lines).encode("utf-8")), "text/csv")},
+    )
+    assert up.status_code == 201
+    source_id = up.json()["source"]["id"]
+
+    # 1. Explicit multi-location differentiation (including 0-hit Davangere)
+    q_multi = client.post(
+        "/api/questions/ask",
+        json={
+            "source_id": source_id,
+            "question": "How many leads are in Bangalore, Mysore, Dharwad, Uttar Kannada, Davangere?",
+        },
+    ).json()
+    assert q_multi["status"] == "answered"
+    counts = {r["location"]: r["record_count"] for r in q_multi["rows"]}
+    assert counts["Bangalore"] == 2
+    assert counts["Mysore"] == 2
+    assert counts["Dharwad"] == 1
+    assert counts["Uttar Kannada"] == 1
+    assert counts["Davangere"] == 0
+    assert q_multi["chart_config"]["chart_type"] == "bar"
+
+    # 2. Automatic location extraction from address column
+    q_auto = client.post(
+        "/api/questions/ask",
+        json={"source_id": source_id, "question": "Differentiate leads according to their location"},
+    ).json()
+    assert q_auto["status"] == "answered"
+    assert q_auto["chart_config"]["chart_type"] == "bar"
+    auto_locs = {r["location"]: r["record_count"] for r in q_auto["rows"]}
+    assert auto_locs["Bangalore"] == 2
+    assert auto_locs["Mysore"] == 2
+
+    # 3. Overview endpoint returns real BI chart and breakdown
+    ov = client.get(f"/api/sources/{source_id}/overview")
+    assert ov.status_code == 200
+    ov_data = ov.json()
+    assert ov_data["total_rows"] == 6
+    assert ov_data["completeness_pct"] == 100.0
+    assert ov_data["primary_chart"] is not None
+    assert len(ov_data["breakdown_items"]) >= 3

@@ -11,6 +11,7 @@ class ColumnInfo(BaseModel):
     missing_pct: float = 0.0
     distinct_count: int = 0
     sample_values: list[Any] = Field(default_factory=list)
+    top_values: list[Any] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -175,3 +176,23 @@ class AssistantHelperResponse(BaseModel):
     provider: str
     suggested_questions: list[str] = Field(default_factory=list)
     explanation: str
+
+
+class BreakdownItem(BaseModel):
+    label: str
+    count: float
+    pct: float
+
+
+class SourceOverviewOut(BaseModel):
+    source_id: str
+    total_rows: int
+    total_columns: int
+    completeness_pct: float
+    type_counts: dict[str, int]
+    primary_chart: ChartConfig | None = None
+    chart_columns: list[str] = Field(default_factory=list)
+    chart_rows: list[dict[str, Any]] = Field(default_factory=list)
+    chart_caption: str = ""
+    breakdown_title: str = ""
+    breakdown_items: list[BreakdownItem] = Field(default_factory=list)

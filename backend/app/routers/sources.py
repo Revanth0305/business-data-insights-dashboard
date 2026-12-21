@@ -11,8 +11,10 @@ from app.schemas import (
     DataSourceOut,
     PostgresAccessUpdateRequest,
     PostgresConnectRequest,
+    SourceOverviewOut,
     UploadResponse,
 )
+from app.services.overview_builder import build_source_overview
 from app.security import (
     decrypt_secret,
     encrypt_secret,
@@ -45,6 +47,16 @@ def get_source(source_id: str, db: Session = Depends(get_db)):
     if not source:
         raise HTTPException(status_code=404, detail="Data source not found.")
     return source
+
+
+@router.get("/{source_id}/overview", response_model=SourceOverviewOut)
+def get_source_overview(source_id: str, db: Session = Depends(get_db)):
+    source = db.get(DataSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Data source not found.")
+    if source.status != "ready":
+        raise HTTPException(status_code=400, detail=f"Data source is '{source.status}' and not ready yet.")
+    return build_source_overview(source)
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=status.HTTP_201_CREATED)

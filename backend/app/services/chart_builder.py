@@ -34,7 +34,7 @@ def build_chart_config(
     if not numeric_y:
         return None
 
-    selected_series = numeric_y[:3]
+    selected_series = numeric_y[:6]
     chart_type = preferred_type or "bar"
     if chart_type == "pie" and (len(rows) > 8 or len(selected_series) != 1):
         chart_type = "bar"

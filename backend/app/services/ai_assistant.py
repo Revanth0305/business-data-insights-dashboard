@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any
 import httpx
 
@@ -8,20 +9,26 @@ from app.config import get_settings
 def _deterministic_suggestions(columns_meta: list[dict[str, Any]]) -> list[str]:
     numeric = [c["name"] for c in columns_meta if c.get("inferred_type") in ("integer", "float")]
     dates = [c["name"] for c in columns_meta if c.get("inferred_type") == "datetime"]
-    dims = [c["name"] for c in columns_meta if c.get("inferred_type") in ("string", "boolean")]
+    dims = [c for c in columns_meta if c.get("inferred_type") in ("string", "boolean")]
 
     suggestions: list[str] = []
     if dates and numeric:
         suggestions.append(f"What were monthly {numeric[0]} over the past year?")
     if dims and numeric:
-        suggestions.append(f"Show the top 10 {dims[0]} by {numeric[0]}.")
+        d_name = dims[0]["name"]
+        suggestions.append(f"Show the top 10 {d_name} by {numeric[0]}.")
+        suggestions.append(f"What is the share of {numeric[0]} by {d_name}?")
+        sample_vals = dims[0].get("top_values") or dims[0].get("sample_values") or []
+        if sample_vals:
+            suggestions.append(f"What is total {numeric[0]} in {sample_vals[0]}?")
     if dates and dims and numeric:
-        suggestions.append(f"Which {dims[0]} had the largest increase in {numeric[0]}?")
-    if numeric:
+        suggestions.append(f"Monthly {numeric[0]} by {dims[0]['name']}.")
+        suggestions.append(f"Which {dims[0]['name']} had the largest increase in {numeric[0]}?")
+    if numeric and not suggestions:
         suggestions.append(f"What is the total and average {numeric[0]}?")
     if not suggestions:
         suggestions.append("How many rows are in this dataset?")
-    return suggestions[:4]
+    return suggestions[:5]
 
 
 def _call_llm(prompt_text: str) -> tuple[bool, str, str]:
@@ -54,7 +61,7 @@ def _call_llm(prompt_text: str) -> tuple[bool, str, str]:
                 },
                 {"role": "user", "content": prompt_text},
             ],
-            "temperature": 0.2,
+            "temperature": 0.1,
         }
         try:
             resp = httpx.post(url, headers=headers, json=payload, timeout=12.0)
@@ -116,3 +123,35 @@ def summarize_computed_result(question: str, computed_summary: str, columns: lis
     )
     ok, _, text = _call_llm(prompt)
     return text if ok else None
+
+
+def generate_postgres_sql_with_llm(
+    question: str,
+    table_name: str,
+    columns_meta: list[dict[str, Any]],
+) -> str | None:
+    """
+    When an LLM provider is configured, generate a single read-only PostgreSQL SELECT query
+    for questions the deterministic parser could not resolve. Caller MUST pass result through validate_select_sql.
+    """
+    settings = get_settings()
+    if settings.llm_provider not in ("gemini", "openai"):
+        return None
+
+    col_lines = []
+    for c in columns_meta[:30]:
+        vals = c.get("top_values") or c.get("sample_values") or []
+        hint = f" e.g. {vals[:3]}" if vals else ""
+        col_lines.append(f"- {c['name']} ({c['inferred_type']}){hint}")
+
+    prompt = (
+        f"Write a single PostgreSQL SELECT query to answer this question using ONLY table {table_name}.\n"
+        f"Columns:\n" + "\n".join(col_lines) + "\n"
+        f"Question: {question}\n"
+        "Rules: Output ONLY raw SQL (no markdown fences). Single SELECT or WITH...SELECT only. Include a LIMIT <= 500."
+    )
+    ok, _, text = _call_llm(prompt)
+    if not ok or not text:
+        return None
+    cleaned = re.sub(r"^```(?:sql)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+    return cleaned or None

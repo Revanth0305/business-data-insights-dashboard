@@ -56,6 +56,7 @@ def ask_question(payload: AskQuestionRequest, db: Session = Depends(get_db)):
         decrypted_pg_password=decrypted_pw,
         max_rows=settings.max_result_rows,
         query_timeout_ms=settings.query_timeout_ms,
+        use_ai_assistant=payload.use_ai_assistant,
     )
 
     ai_summary = None
