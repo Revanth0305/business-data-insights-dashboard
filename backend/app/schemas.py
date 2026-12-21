@@ -32,6 +32,7 @@ class TableRelationship(BaseModel):
 
 class DataSourceOut(BaseModel):
     id: str
+    owner_id: str | None = None
     name: str
     source_type: Literal["csv", "excel", "json", "postgres"]
     status: Literal["pending", "processing", "ready", "failed"]
@@ -128,10 +129,17 @@ class CreateReportRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     question_id: str
+    visibility: Literal["private", "shared"] = "private"
+
+
+class ReportVisibilityUpdate(BaseModel):
+    visibility: Literal["private", "shared"]
 
 
 class SavedReportOut(BaseModel):
     id: str
+    owner_id: str | None = None
+    visibility: str = "private"
     title: str
     description: str | None = None
     source_id: str | None = None
@@ -249,3 +257,30 @@ class BackupArtifactOut(BaseModel):
     filename: str
     size_bytes: int
     created_at: datetime
+
+
+class UserRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+    full_name: str = Field(..., min_length=1, max_length=160)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class UserLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    role: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut

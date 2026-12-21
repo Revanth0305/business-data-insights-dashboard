@@ -139,6 +139,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
 
   const [saveTitle, setSaveTitle] = useState("");
   const [saveDesc, setSaveDesc] = useState("");
+  const [saveVisibility, setSaveVisibility] = useState<"private" | "shared">("private");
   const [savingReport, setSavingReport] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -258,6 +259,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({
         title: saveTitle.trim(),
         description: saveDesc.trim() || undefined,
         question_id: activeResult.id,
+        visibility: saveVisibility,
       });
       setSaveNotice("Saved to Reports!");
       setSaveDesc("");
@@ -887,6 +889,16 @@ export const InspectAndAskPanel: React.FC<Props> = ({
                 className="select-inline"
                 style={{ flex: 1, minWidth: 140, padding: "0.38rem 0.65rem" }}
               />
+              <select
+                aria-label="Report visibility"
+                className="select-inline"
+                value={saveVisibility}
+                onChange={(e) => setSaveVisibility(e.target.value as "private" | "shared")}
+                style={{ padding: "0.35rem 0.5rem", fontSize: "0.78rem" }}
+              >
+                <option value="private">Private</option>
+                <option value="shared">Shared</option>
+              </select>
               <button type="submit" className="btn btn-primary btn-sm" disabled={savingReport}>
                 <BookmarkPlus size={13} /> {savingReport ? "Saving..." : "Save"}
               </button>

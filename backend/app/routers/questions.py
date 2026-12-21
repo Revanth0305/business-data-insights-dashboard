@@ -1,9 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.auth_deps import ensure_source_access, get_current_user_optional
 from app.config import get_settings
 from app.database import get_db
-from app.models import DataSource, QuestionHistory
+from app.models import DataSource, QuestionHistory, User
 from app.schemas import AskQuestionRequest, QuestionHistoryOut
 from app.security import decrypt_secret
 from app.services.ai_assistant import summarize_computed_result
@@ -14,11 +16,13 @@ router = APIRouter(prefix="/api/questions", tags=["Questions & Queries"])
 
 
 @router.post("/ask", response_model=QuestionHistoryOut)
-def ask_question(payload: AskQuestionRequest, db: Session = Depends(get_db)):
+def ask_question(
+    payload: AskQuestionRequest,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     settings = get_settings()
-    source = db.get(DataSource, payload.source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+    source = ensure_source_access(db.get(DataSource, payload.source_id), user)
 
     decrypted_pw: str | None = None
     target_table = payload.target_table or source.selected_table
@@ -99,18 +103,28 @@ def ask_question(payload: AskQuestionRequest, db: Session = Depends(get_db)):
 def list_question_history(
     source_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
-    query = db.query(QuestionHistory)
+    query = db.query(QuestionHistory).join(DataSource, QuestionHistory.source_id == DataSource.id)
+    if user:
+        query = query.filter(or_(DataSource.owner_id == user.id, DataSource.owner_id.is_(None)))
+    else:
+        query = query.filter(DataSource.owner_id.is_(None))
     if source_id:
         query = query.filter(QuestionHistory.source_id == source_id)
     return query.order_by(QuestionHistory.created_at.desc()).limit(limit).all()
 
 
 @router.delete("/{question_id}", status_code=204)
-def delete_question(question_id: str, db: Session = Depends(get_db)):
+def delete_question(
+    question_id: str,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     item = db.get(QuestionHistory, question_id)
     if not item:
         raise HTTPException(status_code=404, detail="Question history record not found.")
+    ensure_source_access(db.get(DataSource, item.source_id), user)
     db.delete(item)
     db.commit()

@@ -102,6 +102,8 @@ export interface QuestionRecord {
 
 export interface SavedReport {
   id: string;
+  owner_id?: string | null;
+  visibility: "private" | "shared";
   title: string;
   description: string | null;
   source_id: string | null;
@@ -188,4 +190,24 @@ export interface BackupArtifact {
   filename: string;
   size_bytes: number;
   created_at: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  created_at: string;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
+export interface AssistantStatus {
+  available: boolean;
+  provider: string;
+  model: string;
 }

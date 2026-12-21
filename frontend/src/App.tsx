@@ -2,20 +2,31 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
+  Cpu,
   Database,
   FileSearch,
   FileText,
+  LogIn,
+  LogOut,
   RefreshCw,
   Search,
   ShieldCheck,
   Upload,
 } from "lucide-react";
-import { api } from "./api";
+import { api, getStoredToken, setStoredToken } from "./api";
+import { AuthModal } from "./components/AuthModal";
 import { DataSourcesPanel } from "./components/DataSourcesPanel";
 import { InspectAndAskPanel } from "./components/InspectAndAskPanel";
 import { JobsPanel } from "./components/JobsPanel";
 import { ReportsPanel } from "./components/ReportsPanel";
-import type { BackgroundJob, DataSource, SavedReport, SourceOverview } from "./types";
+import type {
+  AssistantStatus,
+  BackgroundJob,
+  DataSource,
+  SavedReport,
+  SourceOverview,
+  UserProfile,
+} from "./types";
 
 type NavSection = "dashboard" | "sources" | "inspector" | "reports" | "jobs";
 
@@ -28,6 +39,11 @@ export const App: React.FC = () => {
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
   const [sourceFilter, setSourceFilter] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [authRequired, setAuthRequired] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [assistantStatus, setAssistantStatus] = useState<AssistantStatus | null>(null);
 
   const loadSources = useCallback(async () => {
     try {
@@ -58,11 +74,28 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  useEffect(() => {
-    loadSources();
-    loadReports();
-    loadJobs();
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadSources(), loadReports(), loadJobs()]);
   }, [loadSources, loadReports, loadJobs]);
+
+  useEffect(() => {
+    api
+      .authConfig()
+      .then((cfg) => {
+        setAuthRequired(cfg.auth_required);
+        if (getStoredToken()) {
+          return api.getMe().then((u) => {
+            setCurrentUser(u);
+            if (cfg.auth_required && !u) setAuthModalOpen(true);
+          });
+        }
+        if (cfg.auth_required) setAuthModalOpen(true);
+      })
+      .catch(() => {});
+
+    api.assistantStatus().then(setAssistantStatus).catch(() => {});
+    loadAll();
+  }, [loadAll]);
 
   const selectedSource = sources.find((s) => s.id === selectedSourceId) || null;
 
@@ -101,8 +134,27 @@ export const App: React.FC = () => {
     await loadJobs();
   }
 
+  function handleLogout() {
+    setStoredToken(null);
+    setCurrentUser(null);
+    if (authRequired) {
+      setAuthModalOpen(true);
+    }
+    loadAll();
+  }
+
   return (
     <div className="shell">
+      <AuthModal
+        open={authModalOpen}
+        required={authRequired && !currentUser}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(u) => {
+          setCurrentUser(u);
+          loadAll();
+        }}
+      />
+
       {/* Left Navigation Rail */}
       <aside className="sidebar" aria-label="Workspace Navigation">
         <div className="brand-row">
@@ -113,7 +165,7 @@ export const App: React.FC = () => {
               <div className="brand-sub">Business Data Dashboard</div>
             </div>
           </div>
-          <span className="badge badge-queued">Local</span>
+          <span className="badge badge-queued">{currentUser ? "Team" : "Local"}</span>
         </div>
 
         <div className="sidebar-search">
@@ -203,15 +255,28 @@ export const App: React.FC = () => {
         <div className="sidebar-footer">
           <div className="space-between">
             <strong style={{ fontSize: "0.8rem" }}>
-              {selectedSource ? selectedSource.name : "No dataset selected"}
+              {currentUser ? currentUser.full_name : selectedSource ? selectedSource.name : "Local Workspace"}
             </strong>
             <ShieldCheck size={14} color="#34d399" />
           </div>
           <span className="muted" style={{ fontSize: "0.73rem" }}>
-            {selectedSource
-              ? `${selectedSource.source_type.toUpperCase()} · ${selectedSource.row_count ?? 0} rows · Safe Read-Only`
+            {currentUser
+              ? currentUser.email
+              : selectedSource
+              ? `${selectedSource.source_type.toUpperCase()} · ${selectedSource.row_count ?? 0} rows`
               : "Upload CSV, Excel, JSON or Postgres"}
           </span>
+          <div className="row" style={{ marginTop: "0.25rem" }}>
+            {currentUser ? (
+              <button type="button" className="btn btn-sm" onClick={handleLogout} style={{ width: "100%" }}>
+                <LogOut size={12} /> Sign Out
+              </button>
+            ) : (
+              <button type="button" className="btn btn-sm" onClick={() => setAuthModalOpen(true)} style={{ width: "100%" }}>
+                <LogIn size={12} /> Account / Team Login
+              </button>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -234,6 +299,14 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
+            {assistantStatus && (
+              <span
+                className={`badge ${assistantStatus.available ? "badge-ready" : "badge-queued"}`}
+                title={`Query engine: ${assistantStatus.provider} (${assistantStatus.model})`}
+              >
+                <Cpu size={12} /> {assistantStatus.available ? `AI: ${assistantStatus.provider}` : "Local Engine"}
+              </span>
+            )}
             {sources.length > 0 && (
               <select
                 aria-label="Active dataset"

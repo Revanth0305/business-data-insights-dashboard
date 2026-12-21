@@ -2,8 +2,9 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
+from app.auth_deps import get_current_user_optional
 from app.database import get_db
-from app.models import BackgroundJob, DataSource, ScheduledJob
+from app.models import BackgroundJob, DataSource, ScheduledJob, User
 from app.schemas import (
     BackgroundJobOut,
     BackupArtifactOut,
@@ -27,17 +28,27 @@ def _utcnow() -> datetime:
 
 
 @router.get("", response_model=list[BackgroundJobOut])
-def list_jobs(db: Session = Depends(get_db)):
+def list_jobs(
+    _user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     return db.query(BackgroundJob).order_by(BackgroundJob.created_at.desc()).limit(100).all()
 
 
 @router.get("/schedules", response_model=list[ScheduledJobOut])
-def list_schedules(db: Session = Depends(get_db)):
+def list_schedules(
+    _user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     return db.query(ScheduledJob).order_by(ScheduledJob.created_at.desc()).all()
 
 
 @router.post("/schedules", response_model=ScheduledJobOut, status_code=status.HTTP_201_CREATED)
-def create_schedule(payload: ScheduledJobCreate, db: Session = Depends(get_db)):
+def create_schedule(
+    payload: ScheduledJobCreate,
+    _user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     if payload.job_type == "refresh_source":
         if not payload.source_id or not db.get(DataSource, payload.source_id):
             raise HTTPException(status_code=400, detail="Valid source_id is required for refresh_source schedules.")
@@ -97,7 +108,7 @@ def delete_schedule(schedule_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/backups", response_model=list[BackupArtifactOut])
-def list_backups():
+def list_backups(_user: User | None = Depends(get_current_user_optional)):
     bdir = get_backups_dir()
     items: list[BackupArtifactOut] = []
     for path in sorted(bdir.glob("backup_*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -113,7 +124,7 @@ def list_backups():
 
 
 @router.get("/backups/{filename}")
-def download_backup(filename: str):
+def download_backup(filename: str, _user: User | None = Depends(get_current_user_optional)):
     safe = sanitize_filename(filename)
     bdir = get_backups_dir()
     target = (bdir / safe).resolve()

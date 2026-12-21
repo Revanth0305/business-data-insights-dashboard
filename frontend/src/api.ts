@@ -1,5 +1,7 @@
 import type {
+  AssistantStatus,
   AssistantSuggestionResponse,
+  AuthTokenResponse,
   BackgroundJob,
   BackupArtifact,
   DataSource,
@@ -8,12 +10,39 @@ import type {
   SavedReport,
   ScheduledJob,
   SourceOverview,
+  UserProfile,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
+const TOKEN_KEY = "insights_auth_token";
+
+export function getStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      window.localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      window.localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, init);
+  const token = getStoredToken();
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -33,6 +62,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authConfig: () => request<{ auth_required: boolean }>("/api/auth/config"),
+  register: (payload: { email: string; full_name: string; password: string }) =>
+    request<AuthTokenResponse>("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { email: string; password: string }) =>
+    request<AuthTokenResponse>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getMe: () => request<UserProfile | null>("/api/auth/me"),
+
   listSources: () => request<DataSource[]>("/api/sources"),
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
   getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
@@ -106,6 +150,7 @@ export const api = {
       sourceId ? `/api/questions?source_id=${encodeURIComponent(sourceId)}` : "/api/questions"
     ),
 
+  assistantStatus: () => request<AssistantStatus>("/api/assistant/status"),
   suggestQuestions: (payload: { source_id: string; target_table?: string | null; prompt?: string }) =>
     request<AssistantSuggestionResponse>("/api/assistant/suggest", {
       method: "POST",
@@ -114,11 +159,22 @@ export const api = {
     }),
 
   listReports: () => request<SavedReport[]>("/api/reports"),
-  createReport: (payload: { title: string; description?: string; question_id: string }) =>
+  createReport: (payload: {
+    title: string;
+    description?: string;
+    question_id: string;
+    visibility?: "private" | "shared";
+  }) =>
     request<SavedReport>("/api/reports", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+  updateReportVisibility: (reportId: string, visibility: "private" | "shared") =>
+    request<SavedReport>(`/api/reports/${reportId}/visibility`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility }),
     }),
   deleteReport: (reportId: string) =>
     request<void>(`/api/reports/${reportId}`, { method: "DELETE" }),

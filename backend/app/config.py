@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     history_retention_days: int = 90
 
     use_celery: bool = False
+    auth_required: bool = False
+    jwt_exp_minutes: int = 1440
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/0"

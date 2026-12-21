@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import csv
 import json
 import math
@@ -8,6 +9,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+_DF_CACHE: OrderedDict[tuple[str, int, int, str], tuple[pd.DataFrame, list[dict[str, Any]], list[str]]] = OrderedDict()
+_DF_CACHE_MAX = 12
 
 SUPPORTED_EXTENSIONS = {
     ".csv": "csv",
@@ -397,8 +401,20 @@ def load_dataframe_from_file(
     """Load and validate CSV, Excel, or JSON file into a normalized DataFrame with profiling metadata."""
     if not file_path.exists():
         raise FileValidationError("Uploaded file could not be found on disk.")
-    if file_path.stat().st_size == 0:
+    stat = file_path.stat()
+    if stat.st_size == 0:
         raise FileValidationError("Uploaded file is empty (0 bytes).")
+
+    cache_key = (
+        str(file_path.resolve()),
+        int(stat.st_mtime_ns),
+        int(stat.st_size),
+        json.dumps(rules or {}, sort_keys=True),
+    )
+    if cache_key in _DF_CACHE:
+        _DF_CACHE.move_to_end(cache_key)
+        c_df, c_meta, c_notes = _DF_CACHE[cache_key]
+        return c_df.copy(), list(c_meta), list(c_notes)
 
     extra_notes: list[str] = []
 
@@ -464,4 +480,9 @@ def load_dataframe_from_file(
     if normalized_df.empty:
         raise FileValidationError("Dataset contains only blank rows after removing empty lines.")
 
-    return normalized_df, columns_meta, extra_notes + profile_notes
+    all_notes = extra_notes + profile_notes
+    _DF_CACHE[cache_key] = (normalized_df.copy(), list(columns_meta), list(all_notes))
+    if len(_DF_CACHE) > _DF_CACHE_MAX:
+        _DF_CACHE.popitem(last=False)
+
+    return normalized_df, columns_meta, all_notes

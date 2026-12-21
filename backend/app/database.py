@@ -40,6 +40,17 @@ def init_db() -> None:
         if "preparation_rules" not in existing_cols:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE data_sources ADD COLUMN preparation_rules {col_type} DEFAULT '{{}}'"))
+        if "owner_id" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE data_sources ADD COLUMN owner_id VARCHAR(36)"))
+    if "saved_reports" in inspector.get_table_names():
+        rep_cols = {col["name"] for col in inspector.get_columns("saved_reports")}
+        if "owner_id" not in rep_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE saved_reports ADD COLUMN owner_id VARCHAR(36)"))
+        if "visibility" not in rep_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE saved_reports ADD COLUMN visibility VARCHAR(32) DEFAULT 'private'"))
 
 
 def get_db() -> Generator[Session, None, None]:

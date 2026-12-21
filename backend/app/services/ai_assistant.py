@@ -155,3 +155,49 @@ def generate_postgres_sql_with_llm(
         return None
     cleaned = re.sub(r"^```(?:sql)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
     return cleaned or None
+
+
+def get_assistant_status() -> dict[str, Any]:
+    settings = get_settings()
+    provider = (settings.llm_provider or "none").lower()
+    if provider == "gemini" and settings.gemini_api_key:
+        return {"available": True, "provider": "gemini", "model": settings.llm_model or "gemini-2.0-flash"}
+    if provider == "openai" and settings.openai_api_key:
+        return {"available": True, "provider": "openai", "model": settings.llm_model or "gpt-4o-mini"}
+    return {"available": False, "provider": "deterministic", "model": "rule-based"}
+
+
+def generate_file_query_plan_with_llm(
+    question: str,
+    columns_meta: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """
+    When an LLM provider is configured, generate a safe structured JSON query plan
+    for Pandas execution (never arbitrary code).
+    """
+    settings = get_settings()
+    if settings.llm_provider not in ("gemini", "openai"):
+        return None
+
+    col_lines = []
+    for c in columns_meta[:30]:
+        vals = c.get("top_values") or c.get("sample_values") or []
+        col_lines.append(f"- {c['name']} ({c['inferred_type']}) e.g. {vals[:3]}")
+
+    prompt = (
+        "Return ONLY valid JSON (no markdown) describing a safe tabular query plan for this schema:\n"
+        + "\n".join(col_lines)
+        + f"\nQuestion: {question}\n"
+        'Schema: {"filters":[{"column":"col","op":"contains|eq|neq|gt|lt","value":"val"}],'
+        '"group_by":"col_or_null","metric":"numeric_col_or_null","agg":"sum|avg|count|min|max",'
+        '"sort":"desc|asc","limit":25}'
+    )
+    ok, _, text = _call_llm(prompt)
+    if not ok or not text:
+        return None
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE | re.MULTILINE).strip()
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None

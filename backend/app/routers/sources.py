@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from app.auth_deps import ensure_source_access, get_current_user_optional
 from app.config import get_settings
 from app.database import get_db
-from app.models import BackgroundJob, DataSource
+from app.models import BackgroundJob, DataSource, User
 from app.schemas import (
     BackgroundJobOut,
     DataSourceOut,
@@ -44,33 +46,46 @@ def _utcnow() -> datetime:
 
 
 @router.get("", response_model=list[DataSourceOut])
-def list_sources(db: Session = Depends(get_db)):
-    return db.query(DataSource).order_by(DataSource.created_at.desc()).all()
+def list_sources(
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    query = db.query(DataSource)
+    if user:
+        query = query.filter(or_(DataSource.owner_id == user.id, DataSource.owner_id.is_(None)))
+    else:
+        query = query.filter(DataSource.owner_id.is_(None))
+    return query.order_by(DataSource.created_at.desc()).all()
 
 
 @router.get("/{source_id}", response_model=DataSourceOut)
-def get_source(source_id: str, db: Session = Depends(get_db)):
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
-    return source
+def get_source(
+    source_id: str,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    return ensure_source_access(db.get(DataSource, source_id), user)
 
 
 @router.get("/{source_id}/overview", response_model=SourceOverviewOut)
-def get_source_overview(source_id: str, db: Session = Depends(get_db)):
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+def get_source_overview(
+    source_id: str,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    source = ensure_source_access(db.get(DataSource, source_id), user)
     if source.status != "ready":
         raise HTTPException(status_code=400, detail=f"Data source is '{source.status}' and not ready yet.")
     return build_source_overview(source)
 
 
 @router.get("/{source_id}/export-cleaned")
-def export_cleaned_dataset(source_id: str, db: Session = Depends(get_db)):
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+def export_cleaned_dataset(
+    source_id: str,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    source = ensure_source_access(db.get(DataSource, source_id), user)
     if source.status != "ready":
         raise HTTPException(status_code=400, detail="Data source is not ready for export.")
     if source.source_type not in ("csv", "excel", "json") or not source.file_path:
@@ -100,12 +115,11 @@ def export_cleaned_dataset(source_id: str, db: Session = Depends(get_db)):
 def update_preparation_rules(
     source_id: str,
     payload: PreparationRulesRequest,
+    user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+    source = ensure_source_access(db.get(DataSource, source_id), user)
     if source.source_type not in ("csv", "excel", "json") or not source.file_path:
         raise HTTPException(
             status_code=400,
@@ -139,6 +153,7 @@ async def upload_file_source(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     name: str | None = Form(default=None),
+    user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
@@ -180,6 +195,7 @@ async def upload_file_source(
     expires_at = _utcnow() + timedelta(days=settings.file_retention_days)
 
     source = DataSource(
+        owner_id=user.id if user else None,
         name=display_name[:200],
         source_type=source_type,
         status="pending",
@@ -211,7 +227,11 @@ async def upload_file_source(
 
 
 @router.post("/postgres", response_model=DataSourceOut, status_code=status.HTTP_201_CREATED)
-def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depends(get_db)):
+def connect_postgres_source(
+    payload: PostgresConnectRequest,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
     settings = get_settings()
     try:
         available_tables = validate_and_discover_tables(
@@ -271,6 +291,7 @@ def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depen
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     source = DataSource(
+        owner_id=user.id if user else None,
         name=payload.name.strip(),
         source_type="postgres",
         status="ready",
@@ -301,11 +322,12 @@ def connect_postgres_source(payload: PostgresConnectRequest, db: Session = Depen
 def update_postgres_access(
     source_id: str,
     payload: PostgresAccessUpdateRequest,
+    user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
     settings = get_settings()
-    source = db.get(DataSource, source_id)
-    if not source or source.source_type != "postgres":
+    source = ensure_source_access(db.get(DataSource, source_id), user)
+    if source.source_type != "postgres":
         raise HTTPException(status_code=404, detail="PostgreSQL data source not found.")
 
     password = decrypt_secret(source.pg_password_encrypted or "", settings.app_secret_key)
@@ -384,11 +406,10 @@ def update_postgres_access(
 def refresh_source(
     source_id: str,
     background_tasks: BackgroundTasks,
+    user: User | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ):
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+    source = ensure_source_access(db.get(DataSource, source_id), user)
 
     job_type = "refresh_postgres" if source.source_type == "postgres" else "ingest_file"
     job = BackgroundJob(
@@ -409,10 +430,12 @@ def refresh_source(
 
 
 @router.delete("/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_source(source_id: str, db: Session = Depends(get_db)):
-    source = db.get(DataSource, source_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Data source not found.")
+def delete_source(
+    source_id: str,
+    user: User | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    source = ensure_source_access(db.get(DataSource, source_id), user)
     if source.file_path:
         fp = Path(source.file_path)
         if fp.exists():
