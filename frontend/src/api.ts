@@ -4,6 +4,7 @@ import type {
   DataSource,
   QuestionRecord,
   SavedReport,
+  SourceOverview,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
@@ -31,6 +32,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   listSources: () => request<DataSource[]>("/api/sources"),
   getSource: (id: string) => request<DataSource>(`/api/sources/${id}`),
+  getSourceOverview: (id: string) => request<SourceOverview>(`/api/sources/${id}/overview`),
 
   uploadFile: (file: File, name?: string) => {
     const form = new FormData();

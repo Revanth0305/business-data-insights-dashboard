@@ -1,20 +1,32 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, BarChart3, FileText } from "lucide-react";
+import {
+  Activity,
+  BarChart3,
+  Database,
+  FileSearch,
+  FileText,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
 import { api } from "./api";
 import { DataSourcesPanel } from "./components/DataSourcesPanel";
 import { InspectAndAskPanel } from "./components/InspectAndAskPanel";
 import { JobsPanel } from "./components/JobsPanel";
 import { ReportsPanel } from "./components/ReportsPanel";
-import type { BackgroundJob, DataSource, SavedReport } from "./types";
+import type { BackgroundJob, DataSource, SavedReport, SourceOverview } from "./types";
 
-type Tab = "explore" | "reports" | "jobs";
+type NavSection = "dashboard" | "sources" | "inspector" | "reports" | "jobs";
 
 export const App: React.FC = () => {
-  const [tab, setTab] = useState<Tab>("explore");
+  const [section, setSection] = useState<NavSection>("dashboard");
   const [sources, setSources] = useState<DataSource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
+  const [overview, setOverview] = useState<SourceOverview | null>(null);
   const [reports, setReports] = useState<SavedReport[]>([]);
   const [jobs, setJobs] = useState<BackgroundJob[]>([]);
+  const [sourceFilter, setSourceFilter] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadSources = useCallback(async () => {
@@ -34,7 +46,7 @@ export const App: React.FC = () => {
     try {
       setReports(await api.listReports());
     } catch {
-      // handled by loadSources error banner if API is unreachable
+      // handled above
     }
   }, []);
 
@@ -52,7 +64,19 @@ export const App: React.FC = () => {
     loadJobs();
   }, [loadSources, loadReports, loadJobs]);
 
-  // Poll while any job or source is still queued/processing
+  const selectedSource = sources.find((s) => s.id === selectedSourceId) || null;
+
+  useEffect(() => {
+    if (!selectedSource || selectedSource.status !== "ready") {
+      setOverview(null);
+      return;
+    }
+    api
+      .getSourceOverview(selectedSource.id)
+      .then(setOverview)
+      .catch(() => setOverview(null));
+  }, [selectedSource?.id, selectedSource?.status, selectedSource?.updated_at]);
+
   useEffect(() => {
     const hasPending =
       jobs.some((j) => j.status === "queued" || j.status === "running") ||
@@ -65,74 +89,212 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [jobs, sources, loadJobs, loadSources]);
 
-  const selectedSource = sources.find((s) => s.id === selectedSourceId) || null;
   const activeJobCount = jobs.filter((j) => j.status === "queued" || j.status === "running").length;
+  const filteredSources = sources.filter((s) =>
+    s.name.toLowerCase().includes(sourceFilter.trim().toLowerCase())
+  );
+
+  async function handleQuickRefresh() {
+    if (!selectedSource) return;
+    await api.refreshSource(selectedSource.id);
+    await loadSources();
+    await loadJobs();
+  }
 
   return (
-    <div className="app-shell">
-      <header className="top-header">
-        <div className="brand">
-          <h1>Business Data Insights Dashboard</h1>
-          <p>Upload files or connect read-only PostgreSQL to inspect data, query safely, and export reports</p>
+    <div className="shell">
+      {/* Left Navigation Rail */}
+      <aside className="sidebar" aria-label="Workspace Navigation">
+        <div className="brand-row">
+          <div className="brand-mark">
+            <div className="brand-icon">BI</div>
+            <div>
+              <div className="brand-title">InsightPulse</div>
+              <div className="brand-sub">Business Data Dashboard</div>
+            </div>
+          </div>
+          <span className="badge badge-queued">Local</span>
         </div>
-        <nav className="nav-tabs" aria-label="Dashboard sections">
+
+        <div className="sidebar-search">
+          <Search size={14} className="sidebar-search-icon" />
+          <input
+            aria-label="Filter datasets"
+            placeholder="Search datasets..."
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+          />
+        </div>
+
+        <nav className="nav-group" aria-label="Overview sections">
+          <div className="nav-section-label">Overview</div>
           <button
             type="button"
-            className={`nav-tab ${tab === "explore" ? "active" : ""}`}
-            onClick={() => setTab("explore")}
+            className={`nav-item ${section === "dashboard" ? "active" : ""}`}
+            onClick={() => setSection("dashboard")}
           >
-            <BarChart3 size={16} /> Inspect & Ask
+            <span className="nav-item-left"><BarChart3 size={16} /> Dashboard & Ask</span>
           </button>
           <button
             type="button"
-            className={`nav-tab ${tab === "reports" ? "active" : ""}`}
-            onClick={() => setTab("reports")}
+            className={`nav-item ${section === "sources" ? "active" : ""}`}
+            onClick={() => setSection("sources")}
           >
-            <FileText size={16} /> Saved Reports ({reports.length})
+            <span className="nav-item-left"><Database size={16} /> Data Sources</span>
+            <span className="nav-count">{sources.length}</span>
           </button>
           <button
             type="button"
-            className={`nav-tab ${tab === "jobs" ? "active" : ""}`}
-            onClick={() => setTab("jobs")}
+            className={`nav-item ${section === "inspector" ? "active" : ""}`}
+            onClick={() => setSection("inspector")}
           >
-            <Activity size={16} /> Jobs {activeJobCount > 0 ? `(${activeJobCount} active)` : `(${jobs.length})`}
+            <span className="nav-item-left"><FileSearch size={16} /> Data Inspector</span>
           </button>
         </nav>
-      </header>
 
-      <main className="main-layout">
-        <DataSourcesPanel
-          sources={sources}
-          selectedSourceId={selectedSourceId}
-          onSelectSource={(id) => {
-            setSelectedSourceId(id);
-            setTab("explore");
-          }}
-          onSourcesChanged={loadSources}
-          onJobCreated={loadJobs}
-        />
+        <nav className="nav-group" aria-label="Workspace sections">
+          <div className="nav-section-label">Workspace</div>
+          <button
+            type="button"
+            className={`nav-item ${section === "reports" ? "active" : ""}`}
+            onClick={() => setSection("reports")}
+          >
+            <span className="nav-item-left"><FileText size={16} /> Saved Reports</span>
+            <span className="nav-count">{reports.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${section === "jobs" ? "active" : ""}`}
+            onClick={() => setSection("jobs")}
+          >
+            <span className="nav-item-left"><Activity size={16} /> Background Jobs</span>
+            <span className="nav-count">{activeJobCount > 0 ? activeJobCount : jobs.length}</span>
+          </button>
+        </nav>
 
-        <div className="stack">
-          {loadError && (
-            <div className="alert alert-error" role="alert">
-              Backend connection error: {loadError}
+        {filteredSources.length > 0 && (
+          <div className="nav-group">
+            <div className="nav-section-label">Datasets</div>
+            <div className="sidebar-sources-mini">
+              {filteredSources.map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  className={`mini-source-btn ${src.id === selectedSourceId ? "active" : ""}`}
+                  onClick={() => {
+                    setSelectedSourceId(src.id);
+                    if (section === "sources" || section === "reports" || section === "jobs") {
+                      setSection("dashboard");
+                    }
+                  }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {src.name}
+                  </span>
+                  <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>
+                    {src.source_type.toUpperCase()}
+                  </span>
+                </button>
+              ))}
             </div>
-          )}
+          </div>
+        )}
 
-          {tab === "explore" && (
-            <InspectAndAskPanel
-              source={selectedSource}
-              onSourceUpdated={loadSources}
-              onReportSaved={loadReports}
-            />
-          )}
-
-          {tab === "reports" && (
-            <ReportsPanel reports={reports} onReportsChanged={loadReports} />
-          )}
-
-          {tab === "jobs" && <JobsPanel jobs={jobs} onRefreshJobs={loadJobs} />}
+        <div className="sidebar-footer">
+          <div className="space-between">
+            <strong style={{ fontSize: "0.8rem" }}>
+              {selectedSource ? selectedSource.name : "No dataset selected"}
+            </strong>
+            <ShieldCheck size={14} color="#34d399" />
+          </div>
+          <span className="muted" style={{ fontSize: "0.73rem" }}>
+            {selectedSource
+              ? `${selectedSource.source_type.toUpperCase()} · ${selectedSource.row_count ?? 0} rows · Safe Read-Only`
+              : "Upload CSV, Excel, JSON or Postgres"}
+          </span>
         </div>
+      </aside>
+
+      {/* Main Workspace */}
+      <main className="workspace">
+        <header className="topbar">
+          <div>
+            <h1 className="topbar-title">
+              {section === "dashboard" && (selectedSource ? `Insights · ${selectedSource.name}` : "Business Data Insights")}
+              {section === "sources" && "Data Sources & Connections"}
+              {section === "inspector" && (selectedSource ? `Inspector · ${selectedSource.name}` : "Dataset Inspector")}
+              {section === "reports" && "Saved Reports & Exports"}
+              {section === "jobs" && "Background Processing Jobs"}
+            </h1>
+            <p className="topbar-sub">
+              {selectedSource
+                ? `${selectedSource.source_type.toUpperCase()} source · ${(selectedSource.row_count ?? 0).toLocaleString()} rows · ${selectedSource.column_count ?? 0} columns`
+                : "Bring in business files or read-only PostgreSQL tables to inspect, query safely, and visualize."}
+            </p>
+          </div>
+
+          <div className="topbar-actions">
+            {sources.length > 0 && (
+              <select
+                aria-label="Active dataset"
+                className="select-inline"
+                value={selectedSourceId || ""}
+                onChange={(e) => setSelectedSourceId(e.target.value)}
+              >
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.source_type.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            )}
+            <button type="button" className="btn" onClick={() => setSection("sources")}>
+              <Upload size={14} /> Add Source
+            </button>
+            {selectedSource && (
+              <button type="button" className="btn" onClick={handleQuickRefresh} aria-label="Refresh active source">
+                <RefreshCw size={14} /> Refresh
+              </button>
+            )}
+          </div>
+        </header>
+
+        {loadError && (
+          <div className="alert alert-error" role="alert">
+            Backend connection error: {loadError}
+          </div>
+        )}
+
+        {(section === "dashboard" || section === "inspector") && (
+          <InspectAndAskPanel
+            source={selectedSource}
+            overview={overview}
+            mode={section}
+            reportsCount={reports.length}
+            onSourceUpdated={loadSources}
+            onReportSaved={loadReports}
+            onGoToSources={() => setSection("sources")}
+          />
+        )}
+
+        {section === "sources" && (
+          <DataSourcesPanel
+            sources={sources}
+            selectedSourceId={selectedSourceId}
+            onSelectSource={(id) => {
+              setSelectedSourceId(id);
+              setSection("dashboard");
+            }}
+            onSourcesChanged={loadSources}
+            onJobCreated={loadJobs}
+          />
+        )}
+
+        {section === "reports" && (
+          <ReportsPanel reports={reports} onReportsChanged={loadReports} />
+        )}
+
+        {section === "jobs" && <JobsPanel jobs={jobs} onRefreshJobs={loadJobs} />}
       </main>
     </div>
   );

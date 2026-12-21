@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Area,
   AreaChart,
@@ -18,39 +18,76 @@ import {
 } from "recharts";
 import type { ChartConfig } from "../types";
 
-const PALETTE = ["#1d4ed8", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0369a1"];
+const PALETTE = ["#818cf8", "#22d3ee", "#34d399", "#fbbf24", "#fb7185", "#c084fc"];
 
 interface Props {
   config: ChartConfig | null;
   rows: Record<string, unknown>[];
   sourceLabel?: string;
+  badgeLabel?: string;
+  height?: number;
 }
 
-export const ChartRenderer: React.FC<Props> = ({ config, rows, sourceLabel }) => {
+export const ChartRenderer: React.FC<Props> = ({
+  config,
+  rows,
+  sourceLabel,
+  badgeLabel,
+  height = 295,
+}) => {
+  const [overrideType, setOverrideType] = useState<"auto" | "area" | "bar" | "line">("auto");
+
   if (!config || rows.length < 2) {
     return null;
   }
 
+  const activeType = overrideType === "auto" ? config.chart_type : overrideType;
+
+  const tooltipStyle = {
+    backgroundColor: "#0f172a",
+    border: "1px solid rgba(148, 163, 184, 0.25)",
+    borderRadius: "10px",
+    color: "#f8fafc",
+    fontSize: "0.82rem",
+  };
+
   return (
-    <section aria-label={config.title} className="card" style={{ background: "#fafcff" }}>
-      <div className="space-between" style={{ marginBottom: "0.75rem" }}>
+    <section aria-label={config.title} className="stack" style={{ gap: "0.65rem" }}>
+      <div className="space-between">
         <div>
-          <h4 style={{ margin: 0 }}>{config.title}</h4>
-          <span className="muted">
-            {sourceLabel ? `Source: ${sourceLabel} • ` : ""}
-            Axes: {config.x_label} vs {config.y_label}
+          <div className="row" style={{ gap: "0.5rem" }}>
+            <h3 className="card-title" style={{ margin: 0 }}>{config.title}</h3>
+            {badgeLabel && <span className="badge badge-queued">{badgeLabel}</span>}
+          </div>
+          <span className="muted" style={{ fontSize: "0.78rem" }}>
+            {sourceLabel ? `${sourceLabel} · ` : ""}
+            {config.x_label} vs {config.y_label}
           </span>
         </div>
+
+        <div className="pill-tabs" role="group" aria-label="Chart display type">
+          {(["auto", "area", "bar", "line"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              className={`pill-tab ${overrideType === t ? "active" : ""}`}
+              onClick={() => setOverrideType(t)}
+            >
+              {t === "auto" ? "Auto" : t[0].toUpperCase() + t.slice(1)}
+            </button>
+          ))}
+        </div>
       </div>
-      <div style={{ width: "100%", height: 320 }}>
+
+      <div style={{ width: "100%", height }}>
         <ResponsiveContainer width="100%" height="100%">
-          {config.chart_type === "line" ? (
-            <LineChart data={rows} margin={{ top: 10, right: 20, left: 10, bottom: 25 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey={config.x_key} stroke="#334155" fontSize={12} />
-              <YAxis stroke="#334155" fontSize={12} />
-              <Tooltip />
-              <Legend />
+          {activeType === "line" ? (
+            <LineChart data={rows} margin={{ top: 10, right: 16, left: 0, bottom: 18 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" />
+              <XAxis dataKey={config.x_key} stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <Tooltip contentStyle={tooltipStyle} />
+              <Legend wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }} />
               {config.series.map((s, idx) => (
                 <Line
                   key={s.data_key}
@@ -58,18 +95,30 @@ export const ChartRenderer: React.FC<Props> = ({ config, rows, sourceLabel }) =>
                   dataKey={s.data_key}
                   name={s.label}
                   stroke={PALETTE[idx % PALETTE.length]}
-                  strokeWidth={2.5}
-                  dot={{ r: 3 }}
+                  strokeWidth={2.6}
+                  dot={{ r: 3.5, fill: PALETTE[idx % PALETTE.length] }}
+                  activeDot={{ r: 5 }}
                 />
               ))}
             </LineChart>
-          ) : config.chart_type === "area" ? (
-            <AreaChart data={rows} margin={{ top: 10, right: 20, left: 10, bottom: 25 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey={config.x_key} stroke="#334155" fontSize={12} />
-              <YAxis stroke="#334155" fontSize={12} />
-              <Tooltip />
-              <Legend />
+          ) : activeType === "area" ? (
+            <AreaChart data={rows} margin={{ top: 10, right: 16, left: 0, bottom: 18 }}>
+              <defs>
+                {config.series.map((s, idx) => {
+                  const color = PALETTE[idx % PALETTE.length];
+                  return (
+                    <linearGradient key={s.data_key} id={`grad-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor={color} stopOpacity={0.45} />
+                      <stop offset="95%" stopColor={color} stopOpacity={0.02} />
+                    </linearGradient>
+                  );
+                })}
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" />
+              <XAxis dataKey={config.x_key} stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <Tooltip contentStyle={tooltipStyle} />
+              <Legend wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }} />
               {config.series.map((s, idx) => (
                 <Area
                   key={s.data_key}
@@ -77,23 +126,25 @@ export const ChartRenderer: React.FC<Props> = ({ config, rows, sourceLabel }) =>
                   dataKey={s.data_key}
                   name={s.label}
                   stroke={PALETTE[idx % PALETTE.length]}
-                  fill={PALETTE[idx % PALETTE.length]}
-                  fillOpacity={0.2}
+                  strokeWidth={2.4}
+                  fill={`url(#grad-${idx})`}
                 />
               ))}
             </AreaChart>
-          ) : config.chart_type === "pie" && config.series.length === 1 ? (
+          ) : activeType === "pie" && config.series.length === 1 ? (
             <PieChart>
-              <Tooltip />
-              <Legend />
+              <Tooltip contentStyle={tooltipStyle} />
+              <Legend wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }} />
               <Pie
                 data={rows}
                 dataKey={config.series[0].data_key}
                 nameKey={config.x_key}
                 cx="50%"
                 cy="50%"
-                outerRadius={110}
-                label
+                innerRadius={56}
+                outerRadius={104}
+                paddingAngle={3}
+                label={{ fill: "#e2e8f0", fontSize: 11 }}
               >
                 {rows.map((_, idx) => (
                   <Cell key={idx} fill={PALETTE[idx % PALETTE.length]} />
@@ -101,19 +152,19 @@ export const ChartRenderer: React.FC<Props> = ({ config, rows, sourceLabel }) =>
               </Pie>
             </PieChart>
           ) : (
-            <BarChart data={rows} margin={{ top: 10, right: 20, left: 10, bottom: 25 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey={config.x_key} stroke="#334155" fontSize={12} />
-              <YAxis stroke="#334155" fontSize={12} />
-              <Tooltip />
-              <Legend />
+            <BarChart data={rows} margin={{ top: 10, right: 16, left: 0, bottom: 18 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148, 163, 184, 0.12)" />
+              <XAxis dataKey={config.x_key} stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
+              <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "rgba(129, 140, 248, 0.08)" }} />
+              <Legend wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }} />
               {config.series.map((s, idx) => (
                 <Bar
                   key={s.data_key}
                   dataKey={s.data_key}
                   name={s.label}
                   fill={PALETTE[idx % PALETTE.length]}
-                  radius={[4, 4, 0, 0]}
+                  radius={[6, 6, 0, 0]}
                 />
               ))}
             </BarChart>

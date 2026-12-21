@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Database, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Database, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { api } from "../api";
 import type { DataSource } from "../types";
 
@@ -50,7 +50,7 @@ export const DataSourcesPanel: React.FC<Props> = ({
       onJobCreated?.();
       setFeedback({
         kind: "info",
-        text: `Uploaded '${res.source.name}'. Job status: ${res.job.status}.`,
+        text: `Uploaded '${res.source.name}'. Processing status: ${res.job.status}.`,
       });
     } catch (err) {
       setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Upload failed." });
@@ -116,24 +116,24 @@ export const DataSourcesPanel: React.FC<Props> = ({
   }
 
   return (
-    <aside className="stack" aria-label="Data Sources">
-      <div className="card stack">
+    <div className="bento-main" style={{ alignItems: "start" }}>
+      <div className="glass-card stack">
         <div className="space-between">
-          <h2 style={{ fontSize: "1.05rem", margin: 0 }}>Add Data Source</h2>
-          <div className="row" role="group" aria-label="Source input mode">
+          <h2 className="card-title" style={{ fontSize: "1.05rem" }}>Connect or Upload Data Source</h2>
+          <div className="pill-tabs" role="group" aria-label="Source input mode">
             <button
               type="button"
-              className={`btn btn-sm ${mode === "upload" ? "btn-primary" : ""}`}
+              className={`pill-tab ${mode === "upload" ? "active" : ""}`}
               onClick={() => setMode("upload")}
             >
-              <Upload size={14} /> File
+              <Upload size={13} /> Upload File
             </button>
             <button
               type="button"
-              className={`btn btn-sm ${mode === "postgres" ? "btn-primary" : ""}`}
+              className={`pill-tab ${mode === "postgres" ? "active" : ""}`}
               onClick={() => setMode("postgres")}
             >
-              <Database size={14} /> Postgres
+              <Database size={13} /> PostgreSQL
             </button>
           </div>
         </div>
@@ -147,7 +147,7 @@ export const DataSourcesPanel: React.FC<Props> = ({
         {mode === "upload" ? (
           <form onSubmit={handleUpload} className="stack">
             <div className="field">
-              <label htmlFor="file-upload">File (CSV, Excel, JSON)</label>
+              <label htmlFor="file-upload">Dataset File (CSV, Excel, JSON)</label>
               <input
                 id="file-upload"
                 type="file"
@@ -160,16 +160,16 @@ export const DataSourcesPanel: React.FC<Props> = ({
               <input
                 id="dataset-name"
                 type="text"
-                placeholder="e.g., Q4 Regional Sales"
+                placeholder="e.g., Karnataka Business Leads (493)"
                 value={datasetName}
                 onChange={(e) => setDatasetName(e.target.value)}
               />
             </div>
-            <p className="muted" style={{ margin: 0 }}>
-              Max 25 MB. Uploaded files are retained for 30 days and removed immediately if deleted.
-            </p>
+            <div className="alert alert-info" style={{ fontSize: "0.8rem" }}>
+              Auto-detects delimiters, leading title rows, formatted currencies, dates, and nested JSON. Max 25 MB; retained 30 days.
+            </div>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? "Uploading..." : "Upload & Inspect"}
+              <Upload size={15} /> {busy ? "Uploading..." : "Upload & Open Dashboard"}
             </button>
           </form>
         ) : (
@@ -179,7 +179,7 @@ export const DataSourcesPanel: React.FC<Props> = ({
               <input
                 id="pg-name"
                 required
-                placeholder="Production Analytics (Read-Only)"
+                placeholder="Analytics Warehouse (Read-Only)"
                 value={pgName}
                 onChange={(e) => setPgName(e.target.value)}
               />
@@ -238,24 +238,26 @@ export const DataSourcesPanel: React.FC<Props> = ({
                 </select>
               </div>
             </div>
-            <p className="muted" style={{ margin: 0 }}>
-              Connections run strictly in read-only transactions and passwords are encrypted at rest.
-            </p>
+            <div className="row muted" style={{ fontSize: "0.78rem" }}>
+              <ShieldCheck size={14} color="#34d399" /> Read-only transactions enforced; credentials encrypted at rest.
+            </div>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? "Validating..." : "Validate & Connect"}
+              <Database size={15} /> {busy ? "Validating..." : "Validate & Connect"}
             </button>
           </form>
         )}
       </div>
 
-      <div className="card stack">
-        <div className="space-between">
-          <h2 style={{ fontSize: "1.05rem", margin: 0 }}>Available Sources ({sources.length})</h2>
+      <div className="glass-card stack">
+        <div className="card-title-row" style={{ marginBottom: 0 }}>
+          <h2 className="card-title" style={{ fontSize: "1.05rem" }}>
+            Connected Datasets ({sources.length})
+          </h2>
         </div>
 
         {sources.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
-            No data sources yet. Upload a CSV, Excel, or JSON file, or connect PostgreSQL above.
+            No sources yet. Upload a file or connect PostgreSQL on the left to get started.
           </p>
         ) : (
           <div className="stack" role="list">
@@ -276,20 +278,21 @@ export const DataSourcesPanel: React.FC<Props> = ({
                   className={`source-item ${selected ? "selected" : ""}`}
                 >
                   <div className="space-between">
-                    <strong style={{ fontSize: "0.95rem" }}>{src.name}</strong>
+                    <strong style={{ fontSize: "0.92rem" }}>{src.name}</strong>
                     <span className={`badge badge-${src.status}`}>{src.status}</span>
                   </div>
-                  <div className="muted" style={{ fontSize: "0.8rem", marginTop: "0.25rem" }}>
+                  <div className="muted" style={{ fontSize: "0.78rem", marginTop: "0.25rem" }}>
                     {src.source_type.toUpperCase()}
-                    {src.row_count !== null ? ` • ${src.row_count.toLocaleString()} rows` : ""}
-                    {src.column_count !== null ? ` • ${src.column_count} cols` : ""}
+                    {src.row_count !== null ? ` · ${src.row_count.toLocaleString()} rows` : ""}
+                    {src.column_count !== null ? ` · ${src.column_count} cols` : ""}
+                    {` · Added ${new Date(src.created_at).toLocaleDateString()}`}
                   </div>
                   {src.error_message && (
-                    <div style={{ color: "var(--danger)", fontSize: "0.8rem", marginTop: "0.3rem" }}>
+                    <div style={{ color: "#fda4af", fontSize: "0.79rem", marginTop: "0.3rem" }}>
                       {src.error_message}
                     </div>
                   )}
-                  <div className="row" style={{ marginTop: "0.5rem" }}>
+                  <div className="row" style={{ marginTop: "0.55rem" }}>
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -313,6 +316,6 @@ export const DataSourcesPanel: React.FC<Props> = ({
           </div>
         )}
       </div>
-    </aside>
+    </div>
   );
 };

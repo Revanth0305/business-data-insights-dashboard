@@ -36,11 +36,11 @@ export const JobsPanel: React.FC<Props> = ({ jobs, onRefreshJobs }) => {
   }
 
   return (
-    <div className="card stack">
+    <div className="glass-card stack">
       <div className="space-between">
         <div>
-          <h2 style={{ margin: 0 }}>Background Processing Jobs</h2>
-          <p className="muted" style={{ margin: "0.2rem 0 0" }}>
+          <h2 className="card-title" style={{ fontSize: "1.05rem" }}>Background Processing Jobs</h2>
+          <p className="muted" style={{ margin: "0.2rem 0 0", fontSize: "0.82rem" }}>
             Tracks file ingestion, PostgreSQL refresh jobs, retries, and retention cleanup.
           </p>
         </div>
@@ -66,31 +66,27 @@ export const JobsPanel: React.FC<Props> = ({ jobs, onRefreshJobs }) => {
               <div className="space-between">
                 <div>
                   <strong>{job.job_type}</strong>{" "}
-                  <span className="muted" style={{ fontSize: "0.8rem" }}>
-                    ID: <code>{job.id.slice(0, 8)}</code> • Attempts: {job.attempt_count}/{job.max_attempts}
+                  <span className="muted" style={{ fontSize: "0.78rem" }}>
+                    ID: <code>{job.id.slice(0, 8)}</code> · Attempts: {job.attempt_count}/{job.max_attempts}
                   </span>
                 </div>
                 <div className="row">
                   <span className={`badge badge-${job.status}`}>{job.status}</span>
                   {job.status === "failed" && job.attempt_count < job.max_attempts && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => handleRetry(job.id)}
-                    >
+                    <button type="button" className="btn btn-sm" onClick={() => handleRetry(job.id)}>
                       <RotateCcw size={13} /> Retry
                     </button>
                   )}
                 </div>
               </div>
-              <div className="progress-track" style={{ margin: "0.5rem 0" }}>
+              <div className="progress-track" style={{ margin: "0.55rem 0" }}>
                 <div className="progress-fill" style={{ width: `${job.progress_pct}%` }} />
               </div>
-              <div className="muted" style={{ fontSize: "0.84rem" }}>
-                {job.status_message || "—"} • Created {new Date(job.created_at).toLocaleString()}
+              <div className="muted" style={{ fontSize: "0.8rem" }}>
+                {job.status_message || "—"} · Created {new Date(job.created_at).toLocaleString()}
               </div>
               {job.error_message && (
-                <div style={{ color: "var(--danger)", fontSize: "0.85rem", marginTop: "0.3rem" }}>
+                <div style={{ color: "#fda4af", fontSize: "0.82rem", marginTop: "0.3rem" }}>
                   Error: {job.error_message}
                 </div>
               )}

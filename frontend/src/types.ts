@@ -9,6 +9,7 @@ export interface ColumnInfo {
   missing_pct: number;
   distinct_count: number;
   sample_values: unknown[];
+  top_values?: unknown[];
   warnings: string[];
 }
 
@@ -123,4 +124,30 @@ export interface AssistantSuggestionResponse {
   provider: string;
   suggested_questions: string[];
   explanation: string;
+}
+
+export interface BreakdownItem {
+  label: string;
+  count: number;
+  pct: number;
+}
+
+export interface SourceOverview {
+  source_id: string;
+  total_rows: number;
+  total_columns: number;
+  completeness_pct: number;
+  type_counts: {
+    numeric: number;
+    datetime: number;
+    text: number;
+    boolean: number;
+    other: number;
+  };
+  primary_chart: ChartConfig | null;
+  chart_columns: string[];
+  chart_rows: Record<string, unknown>[];
+  chart_caption: string;
+  breakdown_title: string;
+  breakdown_items: BreakdownItem[];
 }

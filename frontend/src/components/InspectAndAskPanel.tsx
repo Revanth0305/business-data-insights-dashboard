@@ -1,16 +1,133 @@
 import React, { useEffect, useState } from "react";
-import { BookmarkPlus, Send, Sparkles } from "lucide-react";
+import { BookmarkPlus, Code2, Download, Send, Sparkles } from "lucide-react";
 import { api } from "../api";
-import type { AssistantSuggestionResponse, DataSource, QuestionRecord } from "../types";
+import type {
+  AssistantSuggestionResponse,
+  BreakdownItem,
+  DataSource,
+  QuestionRecord,
+  SourceOverview,
+} from "../types";
 import { ChartRenderer } from "./ChartRenderer";
 
 interface Props {
   source: DataSource | null;
+  overview: SourceOverview | null;
+  mode: "dashboard" | "inspector";
+  reportsCount: number;
   onSourceUpdated: () => Promise<void>;
   onReportSaved: () => Promise<void>;
+  onGoToSources: () => void;
 }
 
-export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, onReportSaved }) => {
+const BREAKDOWN_GRADIENTS = [
+  "linear-gradient(90deg, #6366f1, #818cf8)",
+  "linear-gradient(90deg, #06b6d4, #22d3ee)",
+  "linear-gradient(90deg, #10b981, #34d399)",
+  "linear-gradient(90deg, #f59e0b, #fbbf24)",
+  "linear-gradient(90deg, #ec4899, #fb7185)",
+  "linear-gradient(90deg, #8b5cf6, #c084fc)",
+];
+
+function buildQuickQuestions(source: DataSource): string[] {
+  const cols = source.columns_metadata || [];
+  const numeric = cols.filter((c) => c.inferred_type === "integer" || c.inferred_type === "float");
+  const dates = cols.filter((c) => c.inferred_type === "datetime");
+  const dims = cols.filter((c) => c.inferred_type === "string" || c.inferred_type === "boolean");
+
+  const out: string[] = [];
+  if (dates.length > 0 && numeric.length > 0) {
+    out.push(`What were monthly ${numeric[0].name} over time?`);
+  }
+  if (dates.length > 0 && dims.length > 0 && numeric.length > 0) {
+    out.push(`Monthly ${numeric[0].name} by ${dims[0].name}`);
+  }
+  if (dims.length > 0 && numeric.length > 0) {
+    out.push(`Show top 10 ${dims[0].name} by ${numeric[0].name}`);
+    out.push(`Share of ${numeric[0].name} by ${dims[0].name}`);
+  }
+  const addrCol = dims.find((d) => /address|location|city|area/i.test(d.name));
+  if (addrCol) {
+    out.push(`Differentiate records according to their location in ${addrCol.name}`);
+    const sample = String(addrCol.sample_values?.[0] || "");
+    const token = sample.split(/[,\s]+/).find((w) => w.length >= 4 && /^[A-Za-z]+$/.test(w));
+    if (token) {
+      out.push(`Locate all records where ${addrCol.name} contains ${token}`);
+    }
+  } else if (dims.length > 0) {
+    const highCard = dims.find((d) => d.distinct_count > 10) || dims[0];
+    const sample = String(highCard.sample_values?.[0] || "");
+    const token = sample.split(/[,\s]+/).find((w) => w.length >= 4 && /^[A-Za-z]+$/.test(w));
+    if (token) {
+      out.push(`Locate all records where ${highCard.name} contains ${token}`);
+    }
+    if (!numeric.length) {
+      out.push(`Count records by ${dims[0].name}`);
+    }
+  } else if (numeric.length > 0) {
+    out.push(`Summary of ${numeric[0].name}`);
+  }
+  return Array.from(new Set(out)).slice(0, 5);
+}
+
+const Sparkline: React.FC<{ color: string; points: string }> = ({ color, points }) => (
+  <svg width="74" height="28" viewBox="0 0 74 28" aria-hidden="true">
+    <polyline
+      fill="none"
+      stroke={color}
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      points={points}
+    />
+  </svg>
+);
+
+const ReadinessDonut: React.FC<{ pct: number }> = ({ pct }) => {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const r = 42;
+  const circ = 2 * Math.PI * r;
+  const offset = circ - (clamped / 100) * circ;
+  return (
+    <svg width="112" height="112" viewBox="0 0 112 112" role="img" aria-label={`Data completeness ${clamped}%`}>
+      <defs>
+        <linearGradient id="donutGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#22d3ee" />
+          <stop offset="100%" stopColor="#818cf8" />
+        </linearGradient>
+      </defs>
+      <circle cx="56" cy="56" r={r} fill="none" stroke="rgba(148,163,184,0.14)" strokeWidth="10" />
+      <circle
+        cx="56"
+        cy="56"
+        r={r}
+        fill="none"
+        stroke="url(#donutGrad)"
+        strokeWidth="10"
+        strokeLinecap="round"
+        strokeDasharray={circ}
+        strokeDashoffset={offset}
+        transform="rotate(-90 56 56)"
+      />
+      <text x="56" y="53" textAnchor="middle" fill="#f8fafc" fontSize="18" fontWeight="700">
+        {clamped}%
+      </text>
+      <text x="56" y="70" textAnchor="middle" fill="#94a3b8" fontSize="10">
+        Complete
+      </text>
+    </svg>
+  );
+};
+
+export const InspectAndAskPanel: React.FC<Props> = ({
+  source,
+  overview,
+  mode,
+  reportsCount,
+  onSourceUpdated,
+  onReportSaved,
+  onGoToSources,
+}) => {
   const [question, setQuestion] = useState("");
   const [useAi, setUseAi] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -18,8 +135,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, o
   const [activeResult, setActiveResult] = useState<QuestionRecord | null>(null);
   const [suggestions, setSuggestions] = useState<AssistantSuggestionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showSchema, setShowSchema] = useState(true);
-  const [showSql, setShowSql] = useState(true);
+  const [showSql, setShowSql] = useState(false);
 
   const [saveTitle, setSaveTitle] = useState("");
   const [saveDesc, setSaveDesc] = useState("");
@@ -35,17 +151,25 @@ export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, o
       setHistory([]);
       return;
     }
-    api.listQuestions(source.id).then((items) => {
-      setHistory(items);
-      if (items.length > 0) setActiveResult(items[0]);
-    }).catch(() => {});
+    api
+      .listQuestions(source.id)
+      .then((items) => {
+        setHistory(items);
+        if (items.length > 0) setActiveResult(items[0]);
+      })
+      .catch(() => {});
   }, [source?.id]);
 
   if (!source) {
     return (
-      <div className="card">
-        <h2>Inspect & Ask Questions</h2>
-        <p className="muted">Select or upload a data source on the left to inspect its schema, preview rows, and ask questions.</p>
+      <div className="glass-card stack" style={{ padding: "2rem", alignItems: "flex-start" }}>
+        <h2 className="card-title" style={{ fontSize: "1.15rem" }}>No Data Source Selected</h2>
+        <p className="muted" style={{ margin: 0 }}>
+          Upload a CSV, Excel, or JSON file, or connect a read-only PostgreSQL database to unlock KPIs, BI charts, and natural-language insights.
+        </p>
+        <button type="button" className="btn btn-primary" onClick={onGoToSources}>
+          Add Your First Data Source
+        </button>
       </div>
     );
   }
@@ -113,7 +237,7 @@ export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, o
         description: saveDesc.trim() || undefined,
         question_id: activeResult.id,
       });
-      setSaveNotice("Report saved! View or export it in the Saved Reports tab.");
+      setSaveNotice("Saved to Reports!");
       setSaveDesc("");
       await onReportSaved();
     } catch (err) {
@@ -123,43 +247,34 @@ export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, o
     }
   }
 
-  return (
-    <div className="stack">
-      {/* Inspection Header */}
-      <section className="card stack" aria-label="Dataset inspection">
-        <div className="space-between">
-          <div>
-            <h2 style={{ margin: 0 }}>{source.name}</h2>
-            <span className="muted">
-              Type: <strong>{source.source_type.toUpperCase()}</strong>
-              {source.row_count !== null ? ` • ${source.row_count.toLocaleString()} rows` : ""}
-              {source.column_count !== null ? ` • ${source.column_count} columns` : ""}
-              {source.selected_table ? ` • Active table: ${source.selected_table}` : ""}
-            </span>
-          </div>
-          <button type="button" className="btn btn-sm" onClick={() => setShowSchema((s) => !s)}>
-            {showSchema ? "Hide Schema & Preview" : "Show Schema & Preview"}
-          </button>
-        </div>
+  function exportCsvRows(cols: string[], rows: Record<string, unknown>[], filename: string) {
+    const esc = (v: unknown) => {
+      const s = v === null || v === undefined ? "" : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const csv = [cols.map(esc).join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
-        {source.status !== "ready" && (
-          <div className={`alert ${source.status === "failed" ? "alert-error" : "alert-info"}`}>
-            Source status: <strong>{source.status}</strong>.{" "}
-            {source.error_message || "Wait for background processing to complete before querying."}
-          </div>
-        )}
-
+  // Dedicated Inspector View
+  if (mode === "inspector") {
+    return (
+      <div className="stack">
         {source.source_type === "postgres" && source.pg_available_tables.length > 0 && (
-          <div className="field" style={{ maxWidth: 420 }}>
-            <label htmlFor="pg-table-select">Select PostgreSQL Table (Read-Only)</label>
+          <div className="glass-card field" style={{ maxWidth: 460 }}>
+            <label htmlFor="pg-table-select">Active PostgreSQL Table (Read-Only)</label>
             <select
               id="pg-table-select"
               value={source.selected_table || ""}
               onChange={(e) => handleTableChange(e.target.value)}
             >
-              <option value="" disabled>
-                Choose a table...
-              </option>
+              <option value="" disabled>Choose a table...</option>
               {source.pg_available_tables.map((t) => (
                 <option key={t.full_name} value={t.full_name}>
                   {t.full_name} ({t.table_type})
@@ -170,284 +285,498 @@ export const InspectAndAskPanel: React.FC<Props> = ({ source, onSourceUpdated, o
         )}
 
         {source.preparation_notes.length > 0 && (
-          <div className="alert alert-info">
+          <div className="glass-card alert alert-info">
             <strong>Preparation & Transparency Notes:</strong>
             <ul style={{ margin: "0.35rem 0 0 1.2rem", padding: 0 }}>
-              {source.preparation_notes.map((note, idx) => (
-                <li key={idx}>{note}</li>
+              {source.preparation_notes.map((n, i) => (
+                <li key={i}>{n}</li>
               ))}
             </ul>
           </div>
         )}
 
-        {showSchema && source.columns_metadata.length > 0 && (
-          <div className="stack">
-            <h3 style={{ margin: 0, fontSize: "0.98rem" }}>Columns & Quality Checks</h3>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Column</th>
-                    <th>Inferred Type</th>
-                    <th>Missing</th>
-                    <th>Distinct</th>
-                    <th>Sample Values</th>
-                    <th>Notes / Warnings</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {source.columns_metadata.map((col) => (
-                    <tr key={col.name}>
-                      <td><strong>{col.name}</strong></td>
-                      <td><code>{col.inferred_type}</code></td>
-                      <td>{col.missing_count} ({col.missing_pct}%)</td>
-                      <td>{col.distinct_count}</td>
-                      <td>{col.sample_values.map((v) => String(v)).join(", ") || "—"}</td>
-                      <td style={{ color: col.warnings.length ? "var(--warning)" : "var(--text-muted)" }}>
-                        {col.warnings.join(" ") || "OK"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {source.preview_rows.length > 0 && (
-              <div className="stack">
-                <h3 style={{ margin: 0, fontSize: "0.98rem" }}>
-                  Data Preview (first {source.preview_rows.length} rows)
-                </h3>
-                <div className="table-scroll" style={{ maxHeight: 260 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        {Object.keys(source.preview_rows[0]).map((col) => (
-                          <th key={col}>{col}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {source.preview_rows.slice(0, 15).map((r, idx) => (
-                        <tr key={idx}>
-                          {Object.keys(source.preview_rows[0]).map((col) => (
-                            <td key={col}>{r[col] === null || r[col] === undefined ? "—" : String(r[col])}</td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
+        <div className="glass-card stack">
+          <div className="card-title-row" style={{ marginBottom: 0 }}>
+            <h2 className="card-title">Schema & Data Quality Profile ({source.columns_metadata.length} columns)</h2>
           </div>
-        )}
-      </section>
-
-      {/* Ask Question Box */}
-      <section className="card stack" aria-label="Ask a question">
-        <div className="space-between">
-          <h3 style={{ margin: 0 }}>Ask a Question in Everyday Language</h3>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={handleGetSuggestions}
-            disabled={source.status !== "ready"}
-          >
-            <Sparkles size={14} /> Suggest Questions
-          </button>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Column</th>
+                  <th>Type</th>
+                  <th>Missing</th>
+                  <th>Distinct</th>
+                  <th>Sample Values</th>
+                  <th>Warnings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {source.columns_metadata.map((col) => (
+                  <tr key={col.name}>
+                    <td><strong>{col.name}</strong></td>
+                    <td><code>{col.inferred_type}</code></td>
+                    <td>{col.missing_count} ({col.missing_pct}%)</td>
+                    <td>{col.distinct_count}</td>
+                    <td>{col.sample_values.map((v) => String(v)).join(", ") || "—"}</td>
+                    <td style={{ color: col.warnings.length ? "#fde68a" : "#94a3b8" }}>
+                      {col.warnings.join(" ") || "OK"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        {suggestions && (
-          <div className="alert alert-info stack">
-            <div>
-              <strong>Assistant ({suggestions.provider}):</strong> {suggestions.explanation}
-            </div>
-            <div className="row">
-              {suggestions.suggested_questions.map((q) => (
-                <button key={q} type="button" className="chip" onClick={() => setQuestion(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <form onSubmit={handleAsk} className="stack">
-          <div className="field">
-            <label htmlFor="nl-question">Your Question</label>
-            <textarea
-              id="nl-question"
-              rows={2}
-              placeholder="e.g., What were monthly sales over the past year? or Show the top 10 products by revenue."
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              disabled={source.status !== "ready"}
-            />
-          </div>
-          <div className="space-between">
-            <label className="row" style={{ fontSize: "0.88rem", cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={useAi}
-                onChange={(e) => setUseAi(e.target.checked)}
-              />
-              Add optional AI plain-language takeaway (if configured)
-            </label>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={asking || source.status !== "ready" || !question.trim()}
-            >
-              <Send size={15} /> {asking ? "Analyzing..." : "Run Safe Analysis"}
-            </button>
-          </div>
-        </form>
-
-        {error && (
-          <div className="alert alert-error" role="alert">
-            {error}
-          </div>
-        )}
-      </section>
-
-      {/* Active Result */}
-      {activeResult && (
-        <section className="card stack" aria-label="Analysis Result">
-          <div className="space-between">
-            <div>
-              <span className={`badge badge-${activeResult.status}`}>{activeResult.status.replace("_", " ")}</span>
-              {activeResult.execution_ms !== null && (
-                <span className="muted" style={{ marginLeft: "0.6rem" }}>
-                  {activeResult.execution_ms} ms • {activeResult.row_count} row(s)
-                  {activeResult.truncated ? " (capped at limit)" : ""}
-                </span>
-              )}
-            </div>
-            {activeResult.generated_sql && (
-              <button type="button" className="btn btn-sm" onClick={() => setShowSql((s) => !s)}>
-                {showSql ? "Hide Query / Plan" : "Show Query / Plan"}
-              </button>
-            )}
-          </div>
-
-          {activeResult.clarification_prompt && (
-            <div className="alert alert-warning">{activeResult.clarification_prompt}</div>
-          )}
-
-          {activeResult.error_message && (
-            <div className="alert alert-error">{activeResult.error_message}</div>
-          )}
-
-          {activeResult.summary && (
-            <div className="alert alert-info">
-              <strong>Computed Result Summary:</strong> {activeResult.summary}
-            </div>
-          )}
-
-          {activeResult.ai_summary && (
-            <div className="alert alert-warning">
-              <strong>[AI Explanation — grounded in computed rows]:</strong> {activeResult.ai_summary}
-            </div>
-          )}
-
-          {showSql && activeResult.generated_sql && (
-            <div className="stack">
-              {activeResult.query_explanation && (
-                <p className="muted" style={{ margin: 0 }}>{activeResult.query_explanation}</p>
-              )}
-              <pre className="sql-box">{activeResult.generated_sql}</pre>
-            </div>
-          )}
-
-          <ChartRenderer
-            config={activeResult.chart_config}
-            rows={activeResult.rows}
-            sourceLabel={source.selected_table ? `${source.name} (${source.selected_table})` : source.name}
-          />
-
-          {activeResult.rows.length > 0 && (
-            <div className="table-scroll" style={{ maxHeight: 340 }}>
+        {source.preview_rows.length > 0 && (
+          <div className="glass-card stack">
+            <h2 className="card-title">Dataset Preview (first {source.preview_rows.length} rows)</h2>
+            <div className="table-scroll" style={{ maxHeight: 360 }}>
               <table className="data-table">
                 <thead>
                   <tr>
-                    {activeResult.columns.map((c) => (
+                    {Object.keys(source.preview_rows[0]).map((c) => (
                       <th key={c}>{c}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {activeResult.rows.map((row, idx) => (
+                  {source.preview_rows.map((r, idx) => (
                     <tr key={idx}>
-                      {activeResult.columns.map((c) => (
-                        <td key={c}>{row[c] === null || row[c] === undefined ? "—" : String(row[c])}</td>
+                      {Object.keys(source.preview_rows[0]).map((c) => (
+                        <td key={c}>{r[c] === null || r[c] === undefined ? "—" : String(r[c])}</td>
                       ))}
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
-          {activeResult.status === "answered" && (
-            <form onSubmit={handleSaveReport} className="card stack" style={{ background: "var(--surface-alt)" }}>
-              <strong style={{ fontSize: "0.95rem" }}>Save as Report</strong>
-              <div className="grid-2">
-                <div className="field">
-                  <label htmlFor="report-title">Report Title</label>
-                  <input
-                    id="report-title"
-                    required
-                    value={saveTitle}
-                    onChange={(e) => setSaveTitle(e.target.value)}
-                    placeholder="Monthly Sales Report"
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="report-desc">Notes (optional)</label>
-                  <input
-                    id="report-desc"
-                    value={saveDesc}
-                    onChange={(e) => setSaveDesc(e.target.value)}
-                    placeholder="Context or takeaway"
-                  />
-                </div>
-              </div>
-              <div className="row">
-                <button type="submit" className="btn btn-primary btn-sm" disabled={savingReport}>
-                  <BookmarkPlus size={14} /> {savingReport ? "Saving..." : "Save Report"}
-                </button>
-                {saveNotice && <span style={{ color: "var(--success)", fontSize: "0.88rem" }}>{saveNotice}</span>}
-              </div>
-            </form>
-          )}
-        </section>
+  // Decide Primary Chart: active query chart if available, otherwise real BI Overview chart
+  const usingQueryChart = Boolean(activeResult?.chart_config && activeResult.rows.length >= 2);
+  const displayChart = usingQueryChart ? activeResult!.chart_config : overview?.primary_chart ?? null;
+  const displayChartRows = usingQueryChart ? activeResult!.rows : overview?.chart_rows ?? [];
+
+  // Decide Breakdown Bars: from query if it has label + numeric/share, else overview breakdown
+  let breakdownTitle = overview?.breakdown_title || "Category Breakdown";
+  let breakdownItems: BreakdownItem[] = overview?.breakdown_items || [];
+  if (
+    activeResult?.status === "answered" &&
+    activeResult.rows.length >= 2 &&
+    activeResult.columns.length >= 2
+  ) {
+    const labelCol = activeResult.columns[0];
+    const pctCol = activeResult.columns.find((c) => c === "share_pct");
+    const numCol =
+      pctCol ||
+      activeResult.columns.find((c) =>
+        activeResult.rows.some((r) => typeof r[c] === "number")
+      );
+    if (numCol) {
+      const vals = activeResult.rows.slice(0, 6).map((r) => ({
+        label: String(r[labelCol] ?? "—"),
+        val: Number(r[numCol] ?? 0),
+      }));
+      const maxVal = Math.max(...vals.map((v) => Math.abs(v.val)), 1);
+      const totalVal = vals.reduce((acc, v) => acc + Math.max(0, v.val), 0) || 1;
+      breakdownTitle = `Query Breakdown (${labelCol})`;
+      breakdownItems = vals.map((v) => ({
+        label: v.label,
+        count: v.val,
+        pct: pctCol ? v.val : Math.round(((Math.max(0, v.val) / (totalVal || maxVal)) * 100) * 10) / 10,
+      }));
+    }
+  }
+
+  // Decide Table Rows: active query rows if answered, else preview rows
+  const tableCols =
+    activeResult?.status === "answered" && activeResult.columns.length > 0
+      ? activeResult.columns
+      : source.preview_rows[0]
+      ? Object.keys(source.preview_rows[0])
+      : [];
+  const tableRows =
+    activeResult?.status === "answered" && activeResult.rows.length > 0
+      ? activeResult.rows
+      : source.preview_rows.slice(0, 15);
+  const tableTitle =
+    activeResult?.status === "answered"
+      ? `Query Results (${activeResult.row_count}${activeResult.truncated ? "+" : ""})`
+      : `Dataset Preview (${Math.min(15, source.preview_rows.length)} of ${source.row_count ?? "?"})`;
+
+  const completeness = overview?.completeness_pct ?? 100;
+  const typeCounts = overview?.type_counts ?? { numeric: 0, datetime: 0, text: 0, boolean: 0, other: 0 };
+  const totalCols = Math.max(1, source.column_count ?? source.columns_metadata.length ?? 1);
+
+  return (
+    <div className="stack">
+      {source.status !== "ready" && (
+        <div className={`alert ${source.status === "failed" ? "alert-error" : "alert-info"}`}>
+          Source status: <strong>{source.status}</strong>.{" "}
+          {source.error_message || "Wait for background processing to finish before querying."}
+        </div>
       )}
 
-      {/* Question History */}
-      {history.length > 0 && (
-        <section className="card stack" aria-label="Question History">
-          <h3 style={{ margin: 0 }}>Recent Questions ({history.length})</h3>
-          <div className="stack">
-            {history.slice(0, 10).map((item) => (
+      {/* 4-Card KPI Strip */}
+      <section className="kpi-grid" aria-label="Dataset Key Metrics">
+        <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#34d399" }}>
+          <div className="kpi-top">
+            <span>Total Records</span>
+            <span className="kpi-pill">{source.source_type.toUpperCase()}</span>
+          </div>
+          <div className="kpi-value-row">
+            <span className="kpi-value">{(source.row_count ?? 0).toLocaleString()}</span>
+            <Sparkline color="#34d399" points="2,22 16,18 28,20 42,11 56,14 72,5" />
+          </div>
+        </div>
+
+        <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#818cf8" }}>
+          <div className="kpi-top">
+            <span>Active Columns</span>
+            <span className="muted" style={{ fontSize: "0.74rem" }}>
+              {typeCounts.numeric} num · {typeCounts.text} text
+            </span>
+          </div>
+          <div className="kpi-value-row">
+            <span className="kpi-value">{source.column_count ?? source.columns_metadata.length}</span>
+            <Sparkline color="#818cf8" points="2,20 18,22 32,14 48,16 60,9 72,7" />
+          </div>
+        </div>
+
+        <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#22d3ee" }}>
+          <div className="kpi-top">
+            <span>Data Completeness</span>
+            <span className="kpi-pill" style={{ background: "rgba(34,211,238,0.14)", color: "#67e8f9" }}>
+              {completeness >= 95 ? "Healthy" : "Has Nulls"}
+            </span>
+          </div>
+          <div className="kpi-value-row">
+            <span className="kpi-value">{completeness}%</span>
+            <Sparkline color="#22d3ee" points="2,24 18,17 34,19 50,10 62,11 72,4" />
+          </div>
+        </div>
+
+        <div className="kpi-card" style={{ ["--kpi-accent" as string]: "#fbbf24" }}>
+          <div className="kpi-top">
+            <span>{activeResult ? "Last Query Rows" : "Saved Reports"}</span>
+            <span className="muted" style={{ fontSize: "0.74rem" }}>
+              {activeResult?.execution_ms !== null && activeResult?.execution_ms !== undefined
+                ? `${activeResult.execution_ms} ms`
+                : `${reportsCount} saved`}
+            </span>
+          </div>
+          <div className="kpi-value-row">
+            <span className="kpi-value">
+              {activeResult ? activeResult.row_count.toLocaleString() : reportsCount}
+            </span>
+            <Sparkline color="#fbbf24" points="2,18 16,22 30,13 44,18 58,8 72,10" />
+          </div>
+        </div>
+      </section>
+
+      {/* Main 2-Column Bento Row: Primary BI Chart + Data Readiness Ring */}
+      <section className="bento-main">
+        <div className="glass-card stack">
+          {displayChart ? (
+            <ChartRenderer
+              config={displayChart}
+              rows={displayChartRows}
+              sourceLabel={source.selected_table ? `${source.name} (${source.selected_table})` : source.name}
+              badgeLabel={usingQueryChart ? "Query Visual" : "Auto BI Overview"}
+            />
+          ) : (
+            <div className="stack" style={{ padding: "1.5rem 0.5rem" }}>
+              <h3 className="card-title">Visual BI Overview</h3>
+              <p className="muted" style={{ margin: 0 }}>
+                Ask a grouping, trend, or multi-location question below (e.g.,{" "}
+                <em>"Differentiate leads according to their location"</em> or{" "}
+                <em>"How many leads in Bangalore, Mysore, Davangere?"</em>) to render an interactive bar or line chart here.
+              </p>
+            </div>
+          )}
+          {!usingQueryChart && overview?.chart_caption && (
+            <span className="muted" style={{ fontSize: "0.78rem" }}>{overview.chart_caption}</span>
+          )}
+        </div>
+
+        <div className="glass-card stack">
+          <div className="card-title-row" style={{ marginBottom: 0 }}>
+            <h3 className="card-title">Dataset Readiness</h3>
+            <span className={`badge badge-${source.status}`}>{source.status}</span>
+          </div>
+
+          <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
+            <ReadinessDonut pct={completeness} />
+            <div className="stack" style={{ flex: 1, gap: "0.55rem" }}>
+              {[
+                { label: "Text / Categorical", val: typeCounts.text, color: "#818cf8" },
+                { label: "Numeric Metrics", val: typeCounts.numeric, color: "#22d3ee" },
+                { label: "Date / Time", val: typeCounts.datetime, color: "#34d399" },
+              ].map((item) => (
+                <div key={item.label} className="breakdown-item">
+                  <div className="breakdown-meta" style={{ fontSize: "0.78rem" }}>
+                    <span className="muted">{item.label}</span>
+                    <strong>{item.val}</strong>
+                  </div>
+                  <div className="breakdown-track">
+                    <div
+                      className="breakdown-fill"
+                      style={{
+                        width: `${Math.min(100, Math.round((item.val / totalCols) * 100))}%`,
+                        background: item.color,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {source.preparation_notes.length > 0 && (
+            <div className="alert alert-info" style={{ fontSize: "0.78rem", padding: "0.55rem 0.75rem" }}>
+              <strong>Auto-cleaning applied:</strong> {source.preparation_notes[0]}
+              {source.preparation_notes.length > 1 ? ` (+${source.preparation_notes.length - 1} more in Inspector)` : ""}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Bottom 3-Column Bento Row: Results Table + Breakdown Bars + Ask Question */}
+      <section className="bento-bottom">
+        {/* Column 1: Results / Preview Table */}
+        <div className="glass-card stack">
+          <div className="space-between">
+            <h3 className="card-title" style={{ margin: 0 }}>{tableTitle}</h3>
+            {tableRows.length > 0 && (
               <button
-                key={item.id}
                 type="button"
-                className="source-item"
-                style={{ textAlign: "left" }}
-                onClick={() => setActiveResult(item)}
+                className="btn btn-sm"
+                onClick={() =>
+                  exportCsvRows(tableCols, tableRows, `${source.name.replace(/\s+/g, "_")}_results.csv`)
+                }
               >
-                <div className="space-between">
-                  <strong>{item.question}</strong>
-                  <span className={`badge badge-${item.status}`}>{item.status}</span>
+                <Download size={13} /> CSV
+              </button>
+            )}
+          </div>
+
+          {activeResult?.summary && (
+            <div className="alert alert-info" style={{ fontSize: "0.82rem", padding: "0.55rem 0.75rem" }}>
+              {activeResult.summary}
+            </div>
+          )}
+
+          {tableRows.length > 0 ? (
+            <div className="table-scroll" style={{ maxHeight: 280 }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    {tableCols.map((c) => (
+                      <th key={c}>{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {tableRows.slice(0, 100).map((row, idx) => (
+                    <tr key={idx}>
+                      {tableCols.map((c) => (
+                        <td key={c} title={row[c] === null || row[c] === undefined ? "" : String(row[c])}>
+                          {row[c] === null || row[c] === undefined ? "—" : String(row[c])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>No rows to display.</p>
+          )}
+
+          {activeResult?.status === "answered" && (
+            <form onSubmit={handleSaveReport} className="row" style={{ gap: "0.45rem" }}>
+              <input
+                aria-label="Report Title"
+                required
+                value={saveTitle}
+                onChange={(e) => setSaveTitle(e.target.value)}
+                placeholder="Save result as report title..."
+                className="select-inline"
+                style={{ flex: 1, minWidth: 140, padding: "0.38rem 0.65rem" }}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={savingReport}>
+                <BookmarkPlus size={13} /> {savingReport ? "Saving..." : "Save"}
+              </button>
+              {saveNotice && <span style={{ color: "#6ee7b7", fontSize: "0.78rem" }}>{saveNotice}</span>}
+            </form>
+          )}
+        </div>
+
+        {/* Column 2: Horizontal Category / Location Breakdown */}
+        <div className="glass-card stack">
+          <div className="card-title-row" style={{ marginBottom: 0 }}>
+            <h3 className="card-title">{breakdownTitle}</h3>
+          </div>
+
+          {breakdownItems.length > 0 ? (
+            <div className="breakdown-list">
+              {breakdownItems.map((item, idx) => (
+                <div key={item.label} className="breakdown-item">
+                  <div className="breakdown-meta">
+                    <span style={{ color: "#e2e8f0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "65%" }}>
+                      {item.label}
+                    </span>
+                    <span className="muted" style={{ fontSize: "0.78rem" }}>
+                      <strong>{item.count.toLocaleString()}</strong> ({item.pct}%)
+                    </span>
+                  </div>
+                  <div className="breakdown-track">
+                    <div
+                      className="breakdown-fill"
+                      style={{
+                        width: `${Math.min(100, Math.max(4, item.pct))}%`,
+                        background: BREAKDOWN_GRADIENTS[idx % BREAKDOWN_GRADIENTS.length],
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="muted" style={{ fontSize: "0.82rem" }}>
-                  {item.summary || item.clarification_prompt || item.error_message}
-                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              Upload a dataset with categorical or address columns to see distribution bars automatically.
+            </p>
+          )}
+        </div>
+
+        {/* Column 3: Ask & Query Assistant */}
+        <div className="glass-card stack">
+          <div className="space-between">
+            <h3 className="card-title" style={{ margin: 0 }}>Ask & Query Assistant</h3>
+            <div className="row" style={{ gap: "0.35rem" }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleGetSuggestions}
+                disabled={source.status !== "ready"}
+              >
+                <Sparkles size={13} /> Ideas
+              </button>
+              {activeResult?.generated_sql && (
+                <button type="button" className="btn btn-sm" onClick={() => setShowSql((s) => !s)}>
+                  <Code2 size={13} /> {showSql ? "Hide Plan" : "SQL/Plan"}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <form onSubmit={handleAsk} className="stack" style={{ gap: "0.6rem" }}>
+            <div className="field">
+              <label htmlFor="nl-question" style={{ fontSize: "0.78rem" }}>
+                Ask in everyday language
+              </label>
+              <textarea
+                id="nl-question"
+                rows={2}
+                placeholder="e.g., How many leads in Bangalore, Mysore, Davangere? or Locate all Bangalore leads in address"
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                disabled={source.status !== "ready"}
+              />
+            </div>
+
+            <div className="space-between">
+              <label className="row muted" style={{ fontSize: "0.78rem", cursor: "pointer" }}>
+                <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} />
+                Optional AI summary
+              </label>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={asking || source.status !== "ready" || !question.trim()}
+              >
+                <Send size={13} /> {asking ? "Running..." : "Analyze"}
+              </button>
+            </div>
+          </form>
+
+          {error && <div className="alert alert-error">{error}</div>}
+
+          {activeResult?.clarification_prompt && (
+            <div className="alert alert-warning stack" style={{ gap: "0.45rem" }}>
+              <div style={{ fontSize: "0.82rem" }}>{activeResult.clarification_prompt}</div>
+              <div className="row">
+                {buildQuickQuestions(source).map((q) => (
+                  <button key={q} type="button" className="chip" onClick={() => setQuestion(q)}>
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeResult?.error_message && <div className="alert alert-error">{activeResult.error_message}</div>}
+
+          {activeResult?.ai_summary && (
+            <div className="alert alert-warning" style={{ fontSize: "0.8rem" }}>
+              <strong>[AI Takeaway]:</strong> {activeResult.ai_summary}
+            </div>
+          )}
+
+          {showSql && activeResult?.generated_sql && (
+            <div className="stack" style={{ gap: "0.35rem" }}>
+              {activeResult.query_explanation && (
+                <span className="muted" style={{ fontSize: "0.77rem" }}>{activeResult.query_explanation}</span>
+              )}
+              <pre className="sql-box">{activeResult.generated_sql}</pre>
+            </div>
+          )}
+
+          {suggestions && (
+            <div className="alert alert-info" style={{ fontSize: "0.79rem", padding: "0.55rem 0.7rem" }}>
+              <strong>{suggestions.provider}:</strong> {suggestions.explanation}
+            </div>
+          )}
+
+          <div className="row">
+            {(suggestions?.suggested_questions || buildQuickQuestions(source)).map((q) => (
+              <button key={q} type="button" className="chip" onClick={() => setQuestion(q)}>
+                {q}
               </button>
             ))}
           </div>
-        </section>
-      )}
+
+          {history.length > 0 && (
+            <div className="stack" style={{ gap: "0.3rem" }}>
+              <span className="muted" style={{ fontSize: "0.75rem" }}>Recent Questions</span>
+              <div className="row">
+                {history.slice(0, 4).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}
+                    onClick={() => setActiveResult(item)}
+                  >
+                    <span className={`badge badge-${item.status}`} style={{ padding: "0 0.35rem", fontSize: "0.68rem" }}>
+                      {item.row_count}
+                    </span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 180 }}>
+                      {item.question}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 };
