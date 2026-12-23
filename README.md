@@ -1,5 +1,9 @@
 # Business Data Insights Dashboard
 
+> **Live Demo:** [business-data-insights-bi.netlify.app](https://business-data-insights-bi.netlify.app) · **API:** [api-production-7d11e1ca.up.railway.app](https://api-production-7d11e1ca.up.railway.app) · **Swagger Docs:** [/docs](https://api-production-7d11e1ca.up.railway.app/docs)
+>
+> *Runs in zero-friction Public Demo Mode (`AUTH_REQUIRED=false`, deterministic + Auto-Insights, zero API keys required) — click any demo dataset and explore immediately.*
+
 A platform that ingests business data from uploaded files (CSV, Excel, JSON) or read-only PostgreSQL connections, lets users inspect datasets transparently, ask natural-language questions, view validated queries/plans, inspect tables and interactive charts, save/export reports, and monitor background processing jobs.
 
 ## Architecture
